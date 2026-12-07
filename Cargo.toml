@@ -1,0 +1,19 @@
+[package]
+name = "diese"
+version = "0.1.0"
+edition = "2024"
+description = "Lecteur Markdown natif, rapide et léger pour macOS"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
