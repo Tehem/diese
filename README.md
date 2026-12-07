@@ -1,39 +1,131 @@
+<div align="center">
+
 <img src="macos/icon.png" width="128" alt="Icône de Dièse">
 
 # Dièse `#`
 
-Un lecteur Markdown **natif**, rapide et léger pour macOS, écrit en Rust.
-Pas de webview ni d'Electron : AppKit et [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark).
+**Le Markdown, en lecture. Rien d'autre, et tout de suite.**
+
+Un lecteur Markdown natif pour macOS, écrit en Rust : AppKit, sans webview ni Electron.
+
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?logo=apple)
+![Rust](https://img.shields.io/badge/Rust-édition_2024-b7410e?logo=rust)
+![Licence MIT ou Apache 2.0](https://img.shields.io/badge/licence-MIT_ou_Apache_2.0-4c1)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/fenetre-sombre.jpg">
+  <img src="docs/fenetre-claire.jpg" width="820" alt="Une fenêtre de Dièse : sommaire à gauche, document mis en forme au centre, minimap à droite, barre d'état en bas">
+</picture>
+
+</div>
+
+## Pourquoi Dièse ?
+
+Ouvrir un `README.md` ne devrait pas lancer un éditeur de code ni un navigateur déguisé.
+Dièse fait une seule chose : **afficher du Markdown, bien et vite**, avec les gestes d'une
+application Mac ordinaire.
+
+- ⚡ **Instantané** : un document courant est analysé et mis en forme en quelques millisecondes.
+- 🪶 **Léger** : l'application pèse moins de 2 Mo, extension Coup d'œil comprise.
+- 🍎 **Vraiment Mac** : texte natif, mode clair et sombre, recherche, impression, VoiceOver.
+- 🔒 **Discret** : aucun accès réseau, aucune image distante téléchargée.
+
+## Coup d'œil dans le Finder
+
+Sélectionnez un fichier `.md`, appuyez sur la **barre d'espace** : il s'affiche mis en forme,
+sans ouvrir d'application. Le panneau d'aperçu du Finder en profite aussi.
+
+<div align="center">
+<img src="docs/coup-d-oeil.jpg" width="620" alt="La fenêtre Coup d'œil du Finder affichant un fichier Markdown mis en forme par Dièse">
+</div>
 
 ## Fonctions
 
-- Titres, listes, cases à cocher, citations, blocs de code, tableaux, notes de bas de page
-- Coloration syntaxique : Rust, JavaScript/TypeScript, Python, Go, C et cousins (Java, Swift, Kotlin…),
-  Ruby, shell, SQL, JSON, YAML, TOML, CSS, HTML/XML et diff
-- Images locales, liens internes et liens vers d'autres fichiers Markdown
-- Rechargement automatique quand le fichier change
-- Texte brut : bascule « Rendu / Brut » dans la barre de titre (⌥⌘U), au même passage du fichier
-- Sommaire à gauche : l'arborescence des titres, la section en cours surlignée, un clic pour y aller (⌃⌘S)
-- Minimap à droite : aperçu du document, clic ou glissement pour naviguer (⌃⌘M)
-- Barre d'état : ligne du fichier, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom (⌘/)
-- Recherche (⌘F), zoom (⌘+ / ⌘- / ⌘0), impression, mode clair et sombre
-- Ouverture depuis le Finder, glisser-déposer, fichiers récents
+| | |
+|---|---|
+| 📝 **Markdown** | Titres, listes, cases à cocher, citations, tableaux, notes de bas de page, images locales |
+| 🎨 **Coloration syntaxique** | Rust, JavaScript/TypeScript, Python, Go, C et cousins (Java, Swift, Kotlin…), Ruby, shell, SQL, JSON, YAML, TOML, CSS, HTML/XML, diff |
+| 🧭 **Sommaire** | L'arborescence des titres, la section en cours surlignée, un clic pour y aller |
+| 🗺️ **Minimap** | La silhouette du document, à cliquer ou faire glisser pour naviguer |
+| 🔁 **Rechargement** | Le document se met à jour dès que le fichier change sur le disque |
+| 🔤 **Texte brut** | Bascule « Rendu / Brut » dans la barre de titre, au même passage du fichier |
+| 📊 **Barre d'état** | Ligne, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom |
+| 🔗 **Liens** | Ancres internes et liens vers d'autres fichiers Markdown |
 
-## Construire
+## Installation
 
-Il faut macOS 14 ou plus récent et une chaîne Rust à jour.
-
-```bash
-./build.sh
-```
-
-L'application est créée dans `dist/Dièse.app` ; glisse-la dans `/Applications`.
-
-Pour ouvrir un fichier :
+Il n'y a pas encore de version précompilée : Dièse se construit depuis les sources, avec
+macOS 14 ou plus récent et une version récente de [Rust](https://rustup.rs).
 
 ```bash
-open -a dist/Dièse.app demo.md
+git clone https://github.com/Tehem/diese.git
 ```
+
+```bash
+cd diese && ./build.sh
+```
+
+```bash
+cp -R dist/*.app /Applications/
+```
+
+Ouvrez Dièse une première fois : c'est ce qui enregistre l'extension Coup d'œil auprès de macOS.
+
+> [!NOTE]
+> Gardez la commande avec `*.app` plutôt que de retaper le nom : l'extension Coup d'œil
+> ne démarre que si le « è » du dossier garde la forme Unicode produite par `build.sh`.
+>
+> Si une autre application fournit déjà un aperçu Markdown, choisissez celui de Dièse dans
+> les Réglages Système, parmi les extensions Coup d'œil.
+
+## Raccourcis
+
+| Action | Raccourci |
+|---|:---:|
+| Ouvrir | ⌘O |
+| Recharger | ⌘R |
+| Rechercher, suivant, précédent | ⌘F, ⌘G, ⇧⌘G |
+| Agrandir, réduire, taille réelle | ⌘+, ⌘-, ⌘0 |
+| Texte brut / rendu | ⌥⌘U |
+| Sommaire | ⌃⌘S |
+| Minimap | ⌃⌘M |
+| Barre d'état | ⌘/ |
+| Plein écran | ⌃⌘F |
+| Imprimer, fermer | ⌘P, ⌘W |
+
+Les fichiers s'ouvrent aussi depuis le Finder, par glisser-déposer ou via les fichiers récents.
+
+## Performances
+
+Temps de chargement (lecture, analyse, mise en forme) mesurés sur un Mac Apple Silicon ;
+le lancement de l'application n'est pas compté.
+
+| Document | Chargement |
+|---|---:|
+| `demo.md` (1 Ko) | ≈ 5 ms |
+| 761 Ko | ≈ 0,1 s |
+
+Pour mesurer chez vous :
+
+```bash
+DIESE_TIMING=1 dist/*.app/Contents/MacOS/diese demo.md
+```
+
+## Sécurité et vie privée
+
+- Aucune image distante n'est téléchargée : elle apparaît comme un lien.
+- Un lien ne lance jamais de programme : seuls le web et le courriel sont confiés au système,
+  les autres fichiers sont montrés dans le Finder.
+- L'extension Coup d'œil tourne dans le bac à sable de macOS, sans accès réseau.
+
+## Limites connues
+
+- Les **images locales** n'apparaissent pas dans Coup d'œil (le bac à sable ne donne accès
+  qu'au fichier prévisualisé). Elles s'affichent dans l'application.
+- Coup d'œil montre les **400 premiers Ko** d'un très gros fichier.
+- Un gros document **rempli de tableaux** finit sa mise en page en quelques secondes
+  et consomme nettement plus de mémoire.
+- Dièse **lit**, il n'édite pas. C'est voulu.
 
 ## Développer
 
@@ -41,10 +133,12 @@ open -a dist/Dièse.app demo.md
 cargo test
 ```
 
-`DIESE_TIMING=1` affiche les temps d'analyse et de mise en forme :
+```bash
+cargo clippy --all-targets
+```
 
 ```bash
-DIESE_TIMING=1 dist/Dièse.app/Contents/MacOS/diese demo.md
+./build.sh && open -a "$PWD"/dist/*.app demo.md
 ```
 
 | Fichier | Rôle |
@@ -54,15 +148,17 @@ DIESE_TIMING=1 dist/Dièse.app/Contents/MacOS/diese demo.md
 | `src/highlight.rs` | Coloration syntaxique (maison, sans dépendance) |
 | `src/source.rs` | Encodage et fins de ligne |
 | `src/outline.rs`, `src/minimap.rs` | Silhouette du document et vue minimap |
-| `src/toc.rs` | Sommaire |
+| `src/toc.rs`, `src/scroll.rs` | Sommaire et défilement |
 | `src/app.rs` | Fenêtres, menus, liens, rechargement |
+| `src/bin/quicklook.rs` | Extension Coup d'œil |
+| `src/lib.rs` | Le rendu, partagé entre l'application et l'extension |
 
-## Choix de sécurité
-
-- Aucune image distante n'est téléchargée : elle apparaît comme un lien.
-- Un lien ne lance jamais de programme : seuls le web et le courriel sont confiés au système,
-  les autres fichiers sont montrés dans le Finder.
+Les contributions sont bienvenues : ouvrez une *issue* pour en parler, ou une *pull request*.
+Les conventions du projet sont dans [`CLAUDE.md`](CLAUDE.md).
 
 ## Licence
 
 Au choix : [MIT](LICENSE-MIT) ou [Apache 2.0](LICENSE-APACHE).
+
+Sauf mention contraire, toute contribution proposée pour inclusion dans Dièse est placée
+sous cette double licence, sans condition supplémentaire.

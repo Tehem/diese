@@ -1,6 +1,6 @@
 //! Sommaire à gauche de la fenêtre : l'arborescence des titres.
 
-use crate::render::Heading;
+use diese::render::Heading;
 use crate::scroll::{self, Place};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
