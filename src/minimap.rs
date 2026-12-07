@@ -1,6 +1,7 @@
 //! Aperçu du document à droite de la fenêtre : clic ou glissement pour naviguer.
 
 use crate::outline::{self, Kind, Row};
+use crate::scroll::{self, Place};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
@@ -153,22 +154,8 @@ impl Minimap {
             let row = ((point.y + self.offset(&rows)) / PITCH).max(0.0) as usize;
             rows.get(row.min(rows.len().saturating_sub(1))).map(|r| r.start)
         };
-        let Some(pos) = target else { return };
-        let text = &self.ivars().text;
-        let length = text.string().length();
-        let range = NSRange::new(pos.min(length), usize::from(pos < length));
-        // Forcer la mise en page autour de la cible avant de mesurer.
-        text.scrollRangeToVisible(range);
-        let (Some(layout), Some(container)) =
-            (unsafe { text.layoutManager() }, unsafe { text.textContainer() })
-        else {
-            return;
-        };
-        let glyphs = unsafe { layout.glyphRangeForCharacterRange_actualCharacterRange(range, std::ptr::null_mut()) };
-        let rect = layout.boundingRectForGlyphRange_inTextContainer(glyphs, &container);
-        let y = rect.origin.y + text.textContainerOrigin().y;
-        let half = text.enclosingScrollView().map_or(0.0, |s| s.documentVisibleRect().size.height / 2.0);
-        let bottom = (text.frame().size.height - 2.0 * half).max(0.0);
-        text.scrollPoint(NSPoint::new(0.0, (y - half).clamp(0.0, bottom)));
+        if let Some(pos) = target {
+            scroll::reveal(&self.ivars().text, pos, Place::Middle);
+        }
     }
 }

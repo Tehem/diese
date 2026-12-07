@@ -2,6 +2,8 @@
 
 use crate::minimap::{self, Minimap};
 use crate::render::{self, Document};
+use crate::scroll::{self, Place};
+use crate::toc::{self, Toc};
 use crate::{outline, percent_decode, source, style};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -19,6 +21,7 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const COLUMN: f64 = 780.0;
 const MINIMAP_KEY: &str = "hideMinimap";
 const STATUS_KEY: &str = "hideStatusBar";
+const OUTLINE_KEY: &str = "hideOutline";
 const STATUS_HEIGHT: f64 = 24.0;
 
 struct Doc {
@@ -27,6 +30,8 @@ struct Doc {
     text: Retained<NSTextView>,
     scroll: Retained<NSScrollView>,
     minimap: Retained<Minimap>,
+    toc: Retained<Toc>,
+    separator: Retained<NSBox>,
     status: Retained<NSView>,
     position: Retained<NSTextField>,
     details: Retained<NSTextField>,
@@ -111,6 +116,9 @@ impl Doc {
         }
         self.text.scrollPoint(origin);
         self.minimap.set_rows(outline::rows(&doc));
+        self.toc.set_headings(doc.headings);
+        // Un document sans titre n'a pas de sommaire.
+        self.arrange();
 
         let words = doc.text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
         *self.info.borrow_mut() = Info {
@@ -160,6 +168,9 @@ impl Doc {
         let visible = self.visible_chars();
         let end = visible.location + visible.length;
         self.minimap.set_visible(visible.location, end);
+        let rect = self.scroll.documentVisibleRect();
+        let probe = NSPoint::new(self.text.textContainerInset().width + 1.0, rect.origin.y + 40.0);
+        self.toc.follow(self.text.characterIndexForInsertionAtPoint(probe), rect.origin.y);
 
         let info = self.info.borrow();
         let selection = NSText::selectedRange(&self.text);
@@ -191,7 +202,16 @@ impl Doc {
         self.status.setHidden(no_status);
         self.minimap.setHidden(no_map);
         let height = size.height - bottom;
-        self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, bottom), NSSize::new(size.width - right, height)));
+        let no_toc = hidden(OUTLINE_KEY) || self.toc.is_empty();
+        let left = if no_toc { 0.0 } else { toc::WIDTH + 1.0 };
+        self.toc.view().setHidden(no_toc);
+        self.separator.setHidden(no_toc);
+        self.toc.view().setFrame(NSRect::new(NSPoint::new(0.0, bottom), NSSize::new(toc::WIDTH, height)));
+        self.separator.setFrame(NSRect::new(NSPoint::new(toc::WIDTH, bottom), NSSize::new(1.0, height)));
+        self.scroll.setFrame(NSRect::new(
+            NSPoint::new(left, bottom),
+            NSSize::new(size.width - left - right, height),
+        ));
         self.minimap.setFrame(NSRect::new(
             NSPoint::new(size.width - minimap::WIDTH, bottom),
             NSSize::new(minimap::WIDTH, height),
@@ -410,6 +430,11 @@ define_class!(
             });
         }
 
+        #[unsafe(method(toggleOutline:))]
+        fn toggle_outline(&self, _s: Option<&AnyObject>) {
+            self.toggle(OUTLINE_KEY);
+        }
+
         #[unsafe(method(toggleMinimap:))]
         fn toggle_minimap(&self, _s: Option<&AnyObject>) {
             self.toggle(MINIMAP_KEY);
@@ -485,7 +510,12 @@ impl Delegate {
         NSUserDefaults::standardUserDefaults().setBool_forKey(!hidden(key), &NSString::from_str(key));
         let docs = self.ivars().docs.borrow().clone();
         for doc in docs {
+            // Le texte se replie autrement : garder le même passage en haut.
+            let top = doc.visible_chars().location;
             doc.arrange();
+            if top > 0 {
+                scroll::reveal(&doc.text, top, Place::Top);
+            }
             doc.refresh();
         }
     }
@@ -536,7 +566,7 @@ impl Delegate {
 
     fn make_window(&self, path: PathBuf) -> Rc<Doc> {
         let mtm = self.mtm();
-        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(900.0, 780.0));
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1100.0, 780.0));
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
@@ -597,8 +627,18 @@ impl Delegate {
             NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         let (status, position, details) = self.status_bar(frame.size.width);
+        let toc = Toc::new(mtm, frame, text.clone());
+        toc.view().setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
+        let separator = NSBox::initWithFrame(
+            NSBox::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, frame.size.height)),
+        );
+        separator.setBoxType(NSBoxType::Separator);
+        separator.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
 
         let content = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        content.addSubview(toc.view());
+        content.addSubview(&separator);
         content.addSubview(&scroll);
         content.addSubview(&minimap);
         content.addSubview(&status);
@@ -619,6 +659,8 @@ impl Delegate {
             text,
             scroll,
             minimap,
+            toc,
+            separator,
             status,
             position,
             details,
@@ -677,9 +719,9 @@ impl Delegate {
 
         if let Some(anchor) = link.strip_prefix('#') {
             let anchor = percent_decode(anchor).to_lowercase();
-            if let Some(&pos) = doc.anchors.borrow().get(&anchor) {
-                view.scrollRangeToVisible(NSRange::new(view.string().length().saturating_sub(1), 0));
-                view.scrollRangeToVisible(NSRange::new(pos, 0));
+            let target = doc.anchors.borrow().get(&anchor).copied();
+            if let Some(pos) = target {
+                scroll::reveal(view, pos, Place::Top);
             }
             return;
         }
@@ -742,6 +784,7 @@ impl Delegate {
             sel!(zoomIn:),
             sel!(zoomOut:),
             sel!(zoomReset:),
+            sel!(toggleOutline:),
             sel!(toggleMinimap:),
             sel!(toggleStatusBar:),
         ];
@@ -811,6 +854,8 @@ impl Delegate {
         add(&m, "Réduire le texte", sel!(zoomOut:), "-");
         add(&m, "Taille réelle", sel!(zoomReset:), "0");
         separator(&m);
+        add(&m, "Afficher/masquer le sommaire", sel!(toggleOutline:), "s")
+            .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
         add(&m, "Afficher/masquer la minimap", sel!(toggleMinimap:), "m")
             .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
         add(&m, "Afficher/masquer la barre d'état", sel!(toggleStatusBar:), "/");
