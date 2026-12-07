@@ -24,7 +24,7 @@ Lecteur Markdown natif pour macOS, en Rust avec AppKit (`objc2`). Dépôt public
 - `src/lib.rs` : le rendu, partagé par l'application et l'extension Coup d'œil.
   `render`, `highlight`, `source` et `outline` n'utilisent pas AppKit et se testent seuls ;
   `style` fait le pont vers `NSAttributedString`.
-- `src/main.rs`, `app.rs`, `minimap.rs`, `toc.rs`, `scroll.rs` : l'application.
+- `src/main.rs`, `app.rs`, `minimap.rs`, `toc.rs`, `scroll.rs`, `positions.rs` : l'application.
 - `src/bin/quicklook.rs` : l'extension Coup d'œil.
 - `macos/` : plists, droits du bac à sable, icône. `build.sh` assemble le paquet.
 

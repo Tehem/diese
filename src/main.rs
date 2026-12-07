@@ -2,6 +2,7 @@
 
 mod app;
 mod minimap;
+mod positions;
 mod scroll;
 mod toc;
 
