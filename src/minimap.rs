@@ -1,6 +1,6 @@
 //! Aperçu du document à droite de la fenêtre : clic ou glissement pour naviguer.
 
-use crate::outline::{self, Kind, Row};
+use diese::outline::{self, Kind, Row};
 use crate::scroll::{self, Place};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};

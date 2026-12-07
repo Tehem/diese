@@ -1,10 +1,10 @@
 //! Fenêtres, menus, ouverture de fichiers et rechargement automatique.
 
 use crate::minimap::{self, Minimap};
-use crate::render::{self, Document};
+use diese::render::{self, Document};
 use crate::scroll::{self, Place};
 use crate::toc::{self, Toc};
-use crate::{outline, percent_decode, source, style};
+use diese::{outline, percent_decode, source, style};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
