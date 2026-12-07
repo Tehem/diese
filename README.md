@@ -62,18 +62,15 @@ git clone https://github.com/Tehem/diese.git
 ```
 
 ```bash
-cd diese && ./build.sh
-```
-
-```bash
-cp -R dist/*.app /Applications/
+cd diese && ./build.sh install
 ```
 
 Ouvrez Dièse une première fois : c'est ce qui enregistre l'extension Coup d'œil auprès de macOS.
 
 > [!NOTE]
-> Gardez la commande avec `*.app` plutôt que de retaper le nom : l'extension Coup d'œil
-> ne démarre que si le « è » du dossier garde la forme Unicode produite par `build.sh`.
+> Installez avec `./build.sh install` (ou en glissant l'application dans le Finder), pas avec
+> `cp` : l'extension Coup d'œil ne démarre que si le « è » du nom garde la forme Unicode
+> produite par `build.sh`, et zsh la change.
 >
 > Si une autre application fournit déjà un aperçu Markdown, choisissez celui de Dièse dans
 > les Réglages Système, parmi les extensions Coup d'œil.

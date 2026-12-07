@@ -1,5 +1,5 @@
 #!/bin/sh
-# Construit dist/Dièse.app
+# Construit dist/Dièse.app ; `./build.sh install` la copie aussi dans /Applications.
 set -eu
 cd "$(dirname "$0")"
 cargo build --release
@@ -19,3 +19,10 @@ cp macos/QuickLook.plist "$APPEX/Contents/Info.plist"
 codesign --force --sign - --entitlements macos/QuickLook.entitlements "$APPEX"
 codesign --force --sign - "$APP"
 echo "OK : $APP"
+# La copie se fait ici : zsh recompose le « è » des noms qu'il développe.
+if [ "${1:-}" = install ]; then
+    DEST="/Applications/${APP#dist/}"
+    rm -rf "$DEST"
+    cp -R "$APP" "$DEST"
+    echo "Installée : $DEST"
+fi
