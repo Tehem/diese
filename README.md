@@ -10,6 +10,7 @@ Pas de webview ni d'Electron : AppKit et [pulldown-cmark](https://github.com/pul
 - Titres, listes, cases à cocher, citations, blocs de code, tableaux, notes de bas de page
 - Images locales, liens internes et liens vers d'autres fichiers Markdown
 - Rechargement automatique quand le fichier change
+- Sommaire à gauche : l'arborescence des titres, la section en cours surlignée, un clic pour y aller (⌃⌘S)
 - Minimap à droite : aperçu du document, clic ou glissement pour naviguer (⌃⌘M)
 - Barre d'état : ligne du fichier, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom (⌘/)
 - Recherche (⌘F), zoom (⌘+ / ⌘- / ⌘0), impression, mode clair et sombre
@@ -49,6 +50,7 @@ DIESE_TIMING=1 dist/Dièse.app/Contents/MacOS/diese demo.md
 | `src/style.rs` | Plages de style → `NSAttributedString` |
 | `src/source.rs` | Encodage et fins de ligne |
 | `src/outline.rs`, `src/minimap.rs` | Silhouette du document et vue minimap |
+| `src/toc.rs` | Sommaire |
 | `src/app.rs` | Fenêtres, menus, liens, rechargement |
 
 ## Choix de sécurité

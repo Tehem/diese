@@ -4,8 +4,10 @@ mod app;
 mod minimap;
 mod outline;
 mod render;
+mod scroll;
 mod source;
 mod style;
+mod toc;
 
 /// Décode les `%xx` d'un chemin ou d'une ancre.
 pub fn percent_decode(s: &str) -> String {

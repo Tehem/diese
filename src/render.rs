@@ -54,8 +54,18 @@ pub struct Run {
     pub image: Option<u32>,
 }
 
+/// Entrée du sommaire.
+#[derive(Debug)]
+pub struct Heading {
+    pub level: u8,
+    pub title: String,
+    /// Position UTF-16 dans le texte affiché.
+    pub pos: usize,
+}
+
 #[derive(Default)]
 pub struct Document {
+    pub headings: Vec<Heading>,
     pub text: String,
     pub runs: Vec<Run>,
     pub paras: Vec<Para>,
@@ -395,6 +405,11 @@ impl Builder {
             }
             TagEnd::Heading(_) => {
                 if let Some((pos, byte)) = self.heading.take() {
+                    let title = self.doc.text[byte..].replace(['\u{fffc}', '\u{2028}', '\n'], " ");
+                    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !title.is_empty() {
+                        self.doc.headings.push(Heading { level: self.para.heading, title, pos });
+                    }
                     let base = slug(&self.doc.text[byte..]);
                     let n = self.slugs.entry(base.clone()).or_insert(0);
                     let key = if *n == 0 { base } else { format!("{base}-{n}") };
@@ -631,6 +646,13 @@ mod tests {
             Document::line_at(&d.lines, pos)
         };
         assert_eq!(["T", "un", "deux", "a\n", "b\n", "h"].map(line), [1, 3, 4, 7, 8, 11]);
+    }
+
+    #[test]
+    fn headings_for_the_outline() {
+        let d = render("# Un 🚀\n\ntexte\n\n### **Deux** `x`\n\n#\n\n![i](a.png)\n===\n");
+        let found: Vec<_> = d.headings.iter().map(|h| (h.level, h.title.as_str(), h.pos)).collect();
+        assert_eq!(found, [(1, "Un 🚀", 0), (3, "Deux x", 12)]);
     }
 
     #[test]
