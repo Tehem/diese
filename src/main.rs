@@ -1,6 +1,7 @@
 //! Dièse : lecteur Markdown natif pour macOS (AppKit, sans webview).
 
 mod app;
+mod highlight;
 mod minimap;
 mod outline;
 mod render;

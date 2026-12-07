@@ -8,8 +8,11 @@ Pas de webview ni d'Electron : AppKit et [pulldown-cmark](https://github.com/pul
 ## Fonctions
 
 - Titres, listes, cases à cocher, citations, blocs de code, tableaux, notes de bas de page
+- Coloration syntaxique : Rust, JavaScript/TypeScript, Python, Go, C et cousins (Java, Swift, Kotlin…),
+  Ruby, shell, SQL, JSON, YAML, TOML, CSS, HTML/XML et diff
 - Images locales, liens internes et liens vers d'autres fichiers Markdown
 - Rechargement automatique quand le fichier change
+- Texte brut : bascule « Rendu / Brut » dans la barre de titre (⌥⌘U), au même passage du fichier
 - Sommaire à gauche : l'arborescence des titres, la section en cours surlignée, un clic pour y aller (⌃⌘S)
 - Minimap à droite : aperçu du document, clic ou glissement pour naviguer (⌃⌘M)
 - Barre d'état : ligne du fichier, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom (⌘/)
@@ -48,6 +51,7 @@ DIESE_TIMING=1 dist/Dièse.app/Contents/MacOS/diese demo.md
 |---|---|
 | `src/render.rs` | Markdown → texte et plages de style (sans AppKit) |
 | `src/style.rs` | Plages de style → `NSAttributedString` |
+| `src/highlight.rs` | Coloration syntaxique (maison, sans dépendance) |
 | `src/source.rs` | Encodage et fins de ligne |
 | `src/outline.rs`, `src/minimap.rs` | Silhouette du document et vue minimap |
 | `src/toc.rs` | Sommaire |

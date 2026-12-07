@@ -39,6 +39,9 @@ struct Doc {
     info: RefCell<Info>,
     /// La dernière action est un clic ou une sélection (et non un défilement).
     cursor: Cell<bool>,
+    /// Texte brut plutôt que rendu.
+    raw: Cell<bool>,
+    mode: Retained<NSSegmentedControl>,
     stamp: Cell<Option<(SystemTime, u64)>>,
 }
 
@@ -98,7 +101,9 @@ impl Doc {
         let started = Instant::now();
         let now = stamp(&self.path);
         let source = read(&self.path)?;
-        let doc = render::render(&source.text);
+        let rendered = render::render(&source.text);
+        let words = rendered.text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
+        let doc = if self.raw.get() { render::raw(&source.text, &rendered) } else { rendered };
         let parsed = started.elapsed();
         let base = self.path.parent().unwrap_or(Path::new("/"));
         let content = style::attributed(&doc, base, scale);
@@ -120,7 +125,6 @@ impl Doc {
         // Un document sans titre n'a pas de sommaire.
         self.arrange();
 
-        let words = doc.text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
         *self.info.borrow_mut() = Info {
             total_lines: source.lines,
             summary: [
@@ -149,6 +153,27 @@ impl Doc {
                 started.elapsed()
             );
         }
+        Ok(())
+    }
+
+    /// Passe du rendu au texte brut (ou l'inverse) en gardant le même passage.
+    fn set_raw(&self, raw: bool, scale: f64) -> Result<(), String> {
+        self.mode.setSelectedSegment(isize::from(raw));
+        if self.raw.get() == raw {
+            return Ok(());
+        }
+        let top = self.visible_chars().location;
+        let line = Document::line_at(&self.info.borrow().lines, top);
+        self.raw.set(raw);
+        self.load(scale)?;
+        // En haut du document, y rester ; sinon revenir à la même ligne.
+        if top == 0 {
+            self.text.scrollPoint(NSPoint::new(0.0, 0.0));
+        } else {
+            let pos = Document::pos_of_line(&self.info.borrow().lines, line);
+            scroll::reveal(&self.text, pos, Place::Top);
+        }
+        self.refresh();
         Ok(())
     }
 
@@ -430,6 +455,25 @@ define_class!(
             });
         }
 
+        #[unsafe(method(toggleRaw:))]
+        fn toggle_raw(&self, _s: Option<&AnyObject>) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            let window = app.keyWindow().or_else(|| app.mainWindow());
+            let doc = self.ivars().docs.borrow().iter().find(|d| Some(&d.window) == window.as_ref()).cloned();
+            if let Some(doc) = doc {
+                self.show_raw(&doc, !doc.raw.get());
+            }
+        }
+
+        /// Sélecteur « Rendu / Brut » de la barre de titre.
+        #[unsafe(method(modeChanged:))]
+        fn mode_changed(&self, sender: &NSSegmentedControl) {
+            let doc = self.ivars().docs.borrow().iter().find(|d| *d.mode == *sender).cloned();
+            if let Some(doc) = doc {
+                self.show_raw(&doc, sender.selectedSegment() == 1);
+            }
+        }
+
         #[unsafe(method(toggleOutline:))]
         fn toggle_outline(&self, _s: Option<&AnyObject>) {
             self.toggle(OUTLINE_KEY);
@@ -504,6 +548,45 @@ impl Delegate {
             doc.cursor.set(cursor);
             doc.refresh();
         }
+    }
+
+    fn show_raw(&self, doc: &Doc, raw: bool) {
+        if let Err(e) = doc.set_raw(raw, self.ivars().scale.get()) {
+            self.alert(&doc.path, &e);
+        }
+    }
+
+    /// Ajoute le sélecteur de mode à droite de la barre de titre.
+    fn mode_control(&self, window: &NSWindow) -> Retained<NSSegmentedControl> {
+        let mtm = self.mtm();
+        let labels = NSArray::from_retained_slice(&[NSString::from_str("Rendu"), NSString::from_str("Brut")]);
+        let target: &AnyObject = self;
+        let control = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &labels,
+                NSSegmentSwitchTracking::SelectOne,
+                Some(target),
+                Some(sel!(modeChanged:)),
+                mtm,
+            )
+        };
+        control.setSelectedSegment(0);
+        control.setControlSize(NSControlSize::Small);
+        control.setRefusesFirstResponder(true);
+        control.sizeToFit();
+
+        let size = control.frame().size;
+        let holder = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.width + 10.0, size.height + 8.0)),
+        );
+        control.setFrameOrigin(NSPoint::new(0.0, 4.0));
+        holder.addSubview(&control);
+        let accessory = NSTitlebarAccessoryViewController::new(mtm);
+        accessory.setView(&holder);
+        accessory.setLayoutAttribute(NSLayoutAttribute::Right);
+        window.addTitlebarAccessoryViewController(&accessory);
+        control
     }
 
     fn toggle(&self, key: &str) {
@@ -653,6 +736,7 @@ impl Delegate {
             unsafe { center.addObserver_selector_name_object(observer, sel!(viewMoved:), Some(name), Some(&clip)) };
         }
 
+        let mode = self.mode_control(&window);
         let doc = Rc::new(Doc {
             path,
             window,
@@ -667,6 +751,8 @@ impl Delegate {
             anchors: RefCell::default(),
             info: RefCell::default(),
             cursor: Cell::new(false),
+            raw: Cell::new(false),
+            mode,
             stamp: Cell::new(None),
         });
         doc.arrange();
@@ -784,6 +870,7 @@ impl Delegate {
             sel!(zoomIn:),
             sel!(zoomOut:),
             sel!(zoomReset:),
+            sel!(toggleRaw:),
             sel!(toggleOutline:),
             sel!(toggleMinimap:),
             sel!(toggleStatusBar:),
@@ -853,6 +940,9 @@ impl Delegate {
         add(&m, "Agrandir le texte", sel!(zoomIn:), "+");
         add(&m, "Réduire le texte", sel!(zoomOut:), "-");
         add(&m, "Taille réelle", sel!(zoomReset:), "0");
+        separator(&m);
+        add(&m, "Basculer texte brut / rendu", sel!(toggleRaw:), "u")
+            .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Option);
         separator(&m);
         add(&m, "Afficher/masquer le sommaire", sel!(toggleOutline:), "s")
             .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);

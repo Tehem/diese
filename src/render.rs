@@ -1,6 +1,7 @@
 //! Markdown -> texte plat + plages de style, en une seule passe.
 //! Aucune dépendance à AppKit : testable et mesurable isolément.
 
+use crate::highlight::{self, Token};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 
@@ -27,6 +28,8 @@ pub struct Para {
     /// 0 = texte courant, 1..=6 = titre.
     pub heading: u8,
     pub code: bool,
+    /// Texte source affiché tel quel.
+    pub raw: bool,
     /// Profondeur de liste.
     pub list: u8,
     /// Premier paragraphe d'un élément de liste (porte la puce).
@@ -50,6 +53,8 @@ pub struct Run {
     pub len: usize,
     pub para: u32,
     pub flags: u8,
+    /// Couleur syntaxique, dans les blocs de code.
+    pub token: Token,
     pub link: Option<u32>,
     pub image: Option<u32>,
 }
@@ -111,6 +116,10 @@ struct Builder {
     /// Bloc HTML en cours : il arrive ligne par ligne.
     html: Option<String>,
     html_line: u32,
+    /// Bloc de code en cours : (langage, code, première ligne). Il est coloré
+    /// en une fois, un commentaire pouvant courir sur plusieurs lignes.
+    code: Option<(String, String, u32)>,
+    token: Token,
     /// Ligne source de l'événement en cours (à partir de 1).
     line: u32,
     /// Texte alternatif de l'image en cours.
@@ -157,10 +166,10 @@ impl Builder {
         let n: usize = s.chars().map(char::len_utf16).sum();
         let para = self.intern(self.para.clone());
         match self.doc.runs.last_mut() {
-            Some(r) if r.para == para && r.flags == flags && r.link == link && r.image.is_none() && image.is_none() => {
+            Some(r) if r.para == para && r.flags == flags && r.token == self.token && r.link == link && r.image.is_none() && image.is_none() => {
                 r.len += n
             }
-            _ => self.doc.runs.push(Run { start: self.len16, len: n, para, flags, link, image }),
+            _ => self.doc.runs.push(Run { start: self.len16, len: n, para, flags, token: self.token, link, image }),
         }
         self.doc.text.push_str(s);
         self.map_line(self.len16, self.line);
@@ -191,6 +200,7 @@ impl Builder {
         self.para = Para {
             heading,
             code,
+            raw: false,
             list: self.lists.len().min(12) as u8,
             marker: marker.is_some(),
             tight: self.lists.last().is_some_and(|l| l.tight),
@@ -225,9 +235,24 @@ impl Builder {
         (self.doc.links.len() - 1) as u32
     }
 
-    fn code_block(&mut self, text: &str) {
-        // Chaque ligne est un paragraphe du même bloc.
-        self.raw(text, CODE, None, None);
+    /// Écrit le bloc de code, jeton par jeton. Chaque ligne est un paragraphe.
+    fn flush_code(&mut self) {
+        let Some((lang, code, first_line)) = self.code.take() else { return };
+        self.line = first_line;
+        let mut done = 0;
+        for (start, end, token) in highlight::highlight(&lang, &code) {
+            self.code_piece(&code[done..start], Token::Plain);
+            self.code_piece(&code[start..end], token);
+            done = end;
+        }
+        self.code_piece(&code[done..], Token::Plain);
+    }
+
+    fn code_piece(&mut self, piece: &str, token: Token) {
+        self.token = token;
+        self.raw(piece, CODE, None, None);
+        self.token = Token::Plain;
+        self.line += piece.matches('\n').count() as u32;
     }
 
     fn start_code(&mut self) {
@@ -238,6 +263,7 @@ impl Builder {
     }
 
     fn end_code(&mut self) {
+        self.flush_code();
         // La dernière ligne doit être terminée pour appartenir au bloc.
         if !self.doc.text.ends_with('\n') || self.doc.runs.last().is_none_or(|r| r.flags & CODE == 0) {
             self.raw("\n", CODE, None, None);
@@ -271,7 +297,10 @@ impl Builder {
                 if let Some((_, alt)) = &mut self.image {
                     alt.push_str(&t);
                 } else if self.in_code || self.in_meta {
-                    self.code_block(&t);
+                    let line = self.line;
+                    let lang = if self.in_meta { "yaml" } else { "" };
+                    let (_, code, _) = self.code.get_or_insert_with(|| (lang.to_owned(), String::new(), line));
+                    code.push_str(&t);
                 } else {
                     self.inline(&t, 0);
                 }
@@ -327,6 +356,8 @@ impl Builder {
                     let lang = lang.split([' ', ',']).next().unwrap_or("");
                     if !lang.is_empty() {
                         self.raw(&format!("{lang}\n"), CODE | DIM, None, None);
+                        // Le code commence à la ligne qui suit la clôture.
+                        self.code = Some((lang.to_owned(), String::new(), self.line + 1));
                     }
                 }
             }
@@ -536,11 +567,45 @@ fn strip_html(html: &str) -> String {
 }
 
 impl Document {
+    /// Position du texte affiché où commence la ligne source (ou la suivante).
+    pub fn pos_of_line(lines: &[(usize, u32)], line: u32) -> usize {
+        let i = lines.partition_point(|&(_, l)| l < line);
+        lines.get(i).or(lines.last()).map_or(0, |&(pos, _)| pos)
+    }
+
     /// Ligne du fichier source correspondant à une position du texte affiché.
     pub fn line_at(lines: &[(usize, u32)], pos: usize) -> u32 {
         let i = lines.partition_point(|&(p, _)| p <= pos);
         lines.get(i.saturating_sub(1)).map_or(1, |&(_, line)| line)
     }
+}
+
+/// Le fichier tel quel, avec les mêmes repères (lignes, sommaire) que le rendu.
+pub fn raw(source: &str, rendered: &Document) -> Document {
+    let text = source.replace("\r\n", "\n").replace('\r', "\n");
+    let mut doc = Document {
+        paras: vec![Para { code: true, raw: true, ..Para::default() }],
+        ..Document::default()
+    };
+    let mut pos = 0;
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        doc.lines.push((pos, i as u32 + 1));
+        pos += line.encode_utf16().count();
+    }
+    if pos > 0 {
+        doc.runs.push(Run { start: 0, len: pos, para: 0, flags: 0, token: Token::Plain, link: None, image: None });
+    }
+    doc.headings = rendered
+        .headings
+        .iter()
+        .map(|h| Heading {
+            level: h.level,
+            title: h.title.clone(),
+            pos: Document::pos_of_line(&doc.lines, Document::line_at(&rendered.lines, h.pos)),
+        })
+        .collect();
+    doc.text = text;
+    doc
 }
 
 pub fn render(markdown: &str) -> Document {
@@ -653,6 +718,35 @@ mod tests {
         let d = render("# Un 🚀\n\ntexte\n\n### **Deux** `x`\n\n#\n\n![i](a.png)\n===\n");
         let found: Vec<_> = d.headings.iter().map(|h| (h.level, h.title.as_str(), h.pos)).collect();
         assert_eq!(found, [(1, "Un 🚀", 0), (3, "Deux x", 12)]);
+    }
+
+    #[test]
+    fn code_is_highlighted() {
+        let d = render("```rust\n/* a\nb */\nlet x;\n```\n\n```\nlet y;\n```\n");
+        check(&d);
+        assert_eq!(d.text, "rust\n/* a\nb */\nlet x;\nlet y;\n");
+        let colored: Vec<_> = d
+            .runs
+            .iter()
+            .filter(|r| r.token != Token::Plain)
+            .map(|r| (r.start, r.len, r.token))
+            .collect();
+        assert_eq!(colored, [(5, 9, Token::Comment), (15, 3, Token::Keyword)]);
+        assert_eq!(Document::line_at(&d.lines, 15), 4);
+        assert_eq!(Document::line_at(&d.lines, 22), 8);
+    }
+
+    #[test]
+    fn raw_view_keeps_landmarks() {
+        let source = "# Été 🚀\r\n\r\n**gras**\r\n\r\n## Deux\r\n";
+        let raw = raw(source, &render(source));
+        check(&raw);
+        assert_eq!(raw.text, source.replace('\r', ""));
+        let found: Vec<_> = raw.headings.iter().map(|h| (h.title.as_str(), h.pos)).collect();
+        assert_eq!(found, [("Été 🚀", 0), ("Deux", 20)]);
+        assert_eq!(Document::line_at(&raw.lines, 20), 5);
+        assert_eq!(Document::pos_of_line(&raw.lines, 3), 10);
+        check(&super::raw("", &render("")));
     }
 
     #[test]
