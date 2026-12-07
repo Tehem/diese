@@ -6,6 +6,7 @@
     <key>CFBundleDisplayName</key><string>Dièse</string>
     <key>CFBundleIdentifier</key><string>net.tehem.diese</string>
     <key>CFBundleExecutable</key><string>diese</string>
+    <key>CFBundleIconFile</key><string>Diese</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>

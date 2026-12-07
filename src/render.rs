@@ -61,6 +61,8 @@ pub struct Document {
     pub paras: Vec<Para>,
     pub links: Vec<String>,
     pub images: Vec<String>,
+    /// (position UTF-16, ligne du fichier source), par positions croissantes.
+    pub lines: Vec<(usize, u32)>,
     /// Ancre -> position UTF-16 du titre.
     pub anchors: HashMap<String, usize>,
 }
@@ -98,6 +100,9 @@ struct Builder {
     in_meta: bool,
     /// Bloc HTML en cours : il arrive ligne par ligne.
     html: Option<String>,
+    html_line: u32,
+    /// Ligne source de l'événement en cours (à partir de 1).
+    line: u32,
     /// Texte alternatif de l'image en cours.
     image: Option<(String, String)>,
 }
@@ -148,8 +153,25 @@ impl Builder {
             _ => self.doc.runs.push(Run { start: self.len16, len: n, para, flags, link, image }),
         }
         self.doc.text.push_str(s);
+        self.map_line(self.len16, self.line);
+        // Un bloc de code peut livrer plusieurs lignes d'un coup.
+        if self.in_code || self.in_meta {
+            let mut pos = self.len16;
+            let mut line = self.line;
+            for piece in s.split_inclusive('\n') {
+                self.map_line(pos, line);
+                pos += piece.chars().map(char::len_utf16).sum::<usize>();
+                line += u32::from(piece.ends_with('\n'));
+            }
+        }
         self.len16 += n;
         self.open = !s.ends_with('\n');
+    }
+
+    fn map_line(&mut self, pos: usize, line: u32) {
+        if self.doc.lines.last().is_none_or(|&(p, l)| p < pos && l != line) {
+            self.doc.lines.push((pos, line));
+        }
     }
 
     /// Ouvre un nouveau paragraphe (termine le précédent).
@@ -305,6 +327,7 @@ impl Builder {
             Tag::HtmlBlock => {
                 self.end_para();
                 self.html = Some(String::new());
+                self.html_line = self.line;
             }
             Tag::List(start) => {
                 self.end_para();
@@ -388,6 +411,7 @@ impl Builder {
             TagEnd::CodeBlock => self.end_code(),
             TagEnd::HtmlBlock => {
                 if let Some(html) = self.html.take() {
+                    self.line = self.html_line;
                     self.html(&html, true);
                 }
             }
@@ -496,6 +520,14 @@ fn strip_html(html: &str) -> String {
         .replace("&amp;", "&")
 }
 
+impl Document {
+    /// Ligne du fichier source correspondant à une position du texte affiché.
+    pub fn line_at(lines: &[(usize, u32)], pos: usize) -> u32 {
+        let i = lines.partition_point(|&(p, _)| p <= pos);
+        lines.get(i.saturating_sub(1)).map_or(1, |&(_, line)| line)
+    }
+}
+
 pub fn render(markdown: &str) -> Document {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -507,11 +539,15 @@ pub fn render(markdown: &str) -> Document {
 
     // Une liste est « aérée » si ses éléments contiennent des paragraphes explicites :
     // on le sait à la première balise suivant le premier élément.
-    let mut events = Parser::new_ext(markdown, options).peekable();
-    while let Some(event) = events.next() {
+    let newlines: Vec<usize> = markdown.match_indices('\n').map(|(i, _)| i).collect();
+    let mut events = Parser::new_ext(markdown, options).into_offset_iter().peekable();
+    while let Some((event, range)) = events.next() {
+        if !matches!(event, Event::End(_)) {
+            b.line = newlines.partition_point(|&i| i < range.start) as u32 + 1;
+        }
         let item = matches!(event, Event::Start(Tag::Item));
         b.event(event);
-        if item && matches!(events.peek(), Some(Event::Start(Tag::Paragraph)))
+        if item && matches!(events.peek(), Some((Event::Start(Tag::Paragraph), _)))
             && let Some(list) = b.lists.last_mut() {
                 list.tight = false;
             }
@@ -585,6 +621,16 @@ mod tests {
         assert_eq!(level("-titre"), (2, false));
         assert_eq!(level("let"), (0, true));
         assert_eq!(d.text, "Titre\ntexte\nSous-titre\nlet\n");
+    }
+
+    #[test]
+    fn source_lines() {
+        let d = render("# T\n\nun\ndeux\n\n```\na\nb\n```\n\n<p>h</p>\n");
+        let line = |word: &str| {
+            let pos = d.text[..d.text.find(word).unwrap()].encode_utf16().count();
+            Document::line_at(&d.lines, pos)
+        };
+        assert_eq!(["T", "un", "deux", "a\n", "b\n", "h"].map(line), [1, 3, 4, 7, 8, 11]);
     }
 
     #[test]

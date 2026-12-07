@@ -1,7 +1,10 @@
 //! Dièse : lecteur Markdown natif pour macOS (AppKit, sans webview).
 
 mod app;
+mod minimap;
+mod outline;
 mod render;
+mod source;
 mod style;
 
 /// Décode les `%xx` d'un chemin ou d'une ancre.
