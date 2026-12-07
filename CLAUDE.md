@@ -62,7 +62,8 @@ Dans la **même PR** que le changement :
 ## Pièges connus
 
 - **Nom du paquet** : `build.sh` crée `Dièse.app` avec un « è » décomposé. Avec la forme composée,
-  l'extension plante au lancement. Dans les commandes, passer par `dist/*.app`.
+  l'extension plante au lancement. zsh recompose les noms qu'il développe (`dist/*.app` compris) :
+  ne jamais copier ni renommer le paquet depuis zsh, utiliser `./build.sh install`.
 - **Coup d'œil** : macOS n'enregistre l'extension qu'après un premier lancement de l'application.
   Vérifier avec `pluginkit -m -v -i net.tehem.diese.quicklook`, puis recharger avec `qlmanage -r`.
   Les plantages sont dans `~/Library/Logs/DiagnosticReports/quicklook-*.ips`.
