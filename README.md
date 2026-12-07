@@ -48,6 +48,7 @@ sans ouvrir d'application. Le panneau d'aperçu du Finder en profite aussi.
 | 🧭 **Sommaire** | L'arborescence des titres, la section en cours surlignée, un clic pour y aller |
 | 🗺️ **Minimap** | La silhouette du document, à cliquer ou faire glisser pour naviguer |
 | 🔁 **Rechargement** | Le document se met à jour dès que le fichier change sur le disque |
+| 🔖 **Reprise de lecture** | Un fichier rouvert revient là où vous l'aviez laissé |
 | 🔤 **Texte brut** | Bascule « Rendu / Brut » dans la barre de titre, au même passage du fichier |
 | 📊 **Barre d'état** | Ligne, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom |
 | 🔗 **Liens** | Ancres internes et liens vers d'autres fichiers Markdown |
@@ -102,6 +103,9 @@ le lancement de l'application n'est pas compté.
 | `demo.md` (1 Ko) | ≈ 5 ms |
 | 761 Ko | ≈ 0,1 s |
 
+Reprendre la lecture au milieu ou à la fin d'un fichier de 788 Ko ajoute ≈ 0,4 s : tout ce qui
+précède doit d'abord être mis en page.
+
 Pour mesurer chez vous :
 
 ```bash
@@ -114,6 +118,8 @@ DIESE_TIMING=1 dist/*.app/Contents/MacOS/diese demo.md
 - Un lien ne lance jamais de programme : seuls le web et le courriel sont confiés au système,
   les autres fichiers sont montrés dans le Finder.
 - L'extension Coup d'œil tourne dans le bac à sable de macOS, sans accès réseau.
+- La reprise de lecture retient, sur votre Mac seulement, le chemin et la ligne des 200 derniers
+  fichiers quittés en cours de lecture. « Effacer le menu » des fichiers récents l'efface aussi.
 
 ## Limites connues
 
@@ -146,6 +152,7 @@ cargo clippy --all-targets
 | `src/source.rs` | Encodage et fins de ligne |
 | `src/outline.rs`, `src/minimap.rs` | Silhouette du document et vue minimap |
 | `src/toc.rs`, `src/scroll.rs` | Sommaire et défilement |
+| `src/positions.rs` | Reprise de lecture |
 | `src/app.rs` | Fenêtres, menus, liens, rechargement |
 | `src/bin/quicklook.rs` | Extension Coup d'œil |
 | `src/lib.rs` | Le rendu, partagé entre l'application et l'extension |

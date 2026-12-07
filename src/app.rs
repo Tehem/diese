@@ -1,6 +1,7 @@
 //! Fenêtres, menus, ouverture de fichiers et rechargement automatique.
 
 use crate::minimap::{self, Minimap};
+use crate::positions;
 use diese::render::{self, Document};
 use crate::scroll::{self, Place};
 use crate::toc::{self, Toc};
@@ -175,6 +176,19 @@ impl Doc {
         }
         self.refresh();
         Ok(())
+    }
+
+    /// Retient la ligne en haut de la fenêtre, pour la prochaine ouverture.
+    fn remember(&self) {
+        let line = Document::line_at(&self.info.borrow().lines, self.visible_chars().location);
+        positions::save(&self.path.to_string_lossy(), line);
+    }
+
+    /// Revient à la ligne où la lecture s'était arrêtée.
+    fn resume(&self) {
+        let Some(line) = positions::saved(&self.path.to_string_lossy()) else { return };
+        let pos = Document::pos_of_line(&self.info.borrow().lines, line);
+        scroll::reveal(&self.text, pos, Place::Top);
     }
 
     /// Plage de caractères visible, mesurée aux deux extrémités de la zone affichée.
@@ -363,6 +377,14 @@ define_class!(
             true
         }
 
+        // Quitter ne ferme pas les fenêtres une à une.
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _n: &NSNotification) {
+            for doc in self.ivars().docs.borrow().clone() {
+                doc.remember();
+            }
+        }
+
         #[unsafe(method(applicationSupportsSecureRestorableState:))]
         fn secure_restore(&self, _app: &NSApplication) -> bool {
             true
@@ -373,10 +395,15 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, n: &NSNotification) {
             let Some(closed) = n.object() else { return };
-            self.ivars().docs.borrow_mut().retain(|d| {
+            let is_closed = |d: &Rc<Doc>| {
                 let w: &AnyObject = &d.window;
-                !std::ptr::eq(w, &*closed)
-            });
+                std::ptr::eq(w, &*closed)
+            };
+            let doc = self.ivars().docs.borrow().iter().find(|d| is_closed(d)).cloned();
+            if let Some(doc) = doc {
+                doc.remember();
+            }
+            self.ivars().docs.borrow_mut().retain(|d| !is_closed(d));
         }
     }
 
@@ -440,6 +467,7 @@ define_class!(
 
         #[unsafe(method(clearRecent:))]
         fn clear_recent(&self, _s: Option<&AnyObject>) {
+            positions::clear();
             unsafe {
                 NSDocumentController::sharedDocumentController(self.mtm()).clearRecentDocuments(None)
             };
@@ -640,6 +668,7 @@ impl Delegate {
         self.ivars().docs.borrow_mut().push(doc.clone());
         doc.window.makeKeyAndOrderFront(None);
         doc.window.makeFirstResponder(Some(&doc.text));
+        doc.resume();
         doc.refresh();
         if let Some(p) = doc.path.to_str() {
             let url = NSURL::fileURLWithPath(&NSString::from_str(p));
