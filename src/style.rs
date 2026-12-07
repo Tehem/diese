@@ -1,6 +1,7 @@
 //! Document -> `NSAttributedString`. Les attributs sont mis en cache par style,
 //! et toutes les couleurs sont sémantiques (mode clair / sombre automatique).
 
+use crate::highlight::Token;
 use crate::render::{self, Align, Block, Document, Para};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -22,7 +23,7 @@ struct Styler {
     tables: HashMap<u32, Retained<NSTextTable>>,
     paras: HashMap<u32, Retained<NSMutableParagraphStyle>>,
     fonts: HashMap<(u8, bool, u8), Retained<NSFont>>,
-    attrs: HashMap<(u32, u8), Attrs>,
+    attrs: HashMap<(u32, u8, Token), Attrs>,
 }
 
 fn set(attrs: &Attrs, key: &'static NSAttributedStringKey, value: &AnyObject) {
@@ -198,8 +199,8 @@ impl Styler {
         font
     }
 
-    fn attributes(&mut self, doc: &Document, para_id: u32, flags: u8) -> Attrs {
-        if let Some(a) = self.attrs.get(&(para_id, flags)) {
+    fn attributes(&mut self, doc: &Document, para_id: u32, flags: u8, token: Token) -> Attrs {
+        if let Some(a) = self.attrs.get(&(para_id, flags, token)) {
             return a.clone();
         }
         let para = &doc.paras[para_id as usize];
@@ -207,10 +208,17 @@ impl Styler {
         let mono = para.code || flags & render::CODE != 0;
         let font = self.font(para.heading, mono, flags);
         let style = self.paragraph(para_id, para);
-        let color = if flags & render::DIM != 0 || para.heading == 6 {
-            NSColor::secondaryLabelColor()
-        } else {
-            NSColor::labelColor()
+        // Couleurs système : elles s'adaptent au mode sombre.
+        let color = match token {
+            Token::Keyword => NSColor::systemPinkColor(),
+            Token::Str => NSColor::systemBrownColor(),
+            Token::Comment => NSColor::secondaryLabelColor(),
+            Token::Number => NSColor::systemBlueColor(),
+            Token::Name => NSColor::systemIndigoColor(),
+            Token::Added => NSColor::systemGreenColor(),
+            Token::Removed => NSColor::systemRedColor(),
+            Token::Plain if flags & render::DIM != 0 || para.heading == 6 => NSColor::secondaryLabelColor(),
+            Token::Plain => NSColor::labelColor(),
         };
         unsafe {
             set(&attrs, NSFontAttributeName, &font);
@@ -226,7 +234,7 @@ impl Styler {
                 set(&attrs, NSBaselineOffsetAttributeName, &NSNumber::new_f64(5.0 * self.scale));
             }
         }
-        self.attrs.insert((para_id, flags), attrs.clone());
+        self.attrs.insert((para_id, flags, token), attrs.clone());
         attrs
     }
 }
@@ -279,7 +287,7 @@ pub fn attributed(doc: &Document, base: &Path, scale: f64) -> Retained<NSMutable
     out.beginEditing();
     for run in &doc.runs {
         let range = NSRange::new(run.start, run.len);
-        let attrs = styler.attributes(doc, run.para, run.flags);
+        let attrs = styler.attributes(doc, run.para, run.flags, run.token);
         unsafe { out.setAttributes_range(Some(&attrs), range) };
         if let Some(link) = run.link {
             let url = NSString::from_str(&doc.links[link as usize]);

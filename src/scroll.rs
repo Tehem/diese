@@ -13,7 +13,12 @@ pub enum Place {
 pub fn reveal(text: &NSTextView, pos: usize, place: Place) -> f64 {
     let length = text.string().length();
     let range = NSRange::new(pos.min(length), usize::from(pos < length));
-    // Forcer la mise en page autour de la cible avant de mesurer.
+    // Juste après un chargement, la hauteur de la vue n'est pas encore connue :
+    // mettre en page jusqu'à un écran au-delà de la cible avant de mesurer.
+    if let Some(layout) = unsafe { text.layoutManager() } {
+        layout.ensureLayoutForCharacterRange(NSRange::new(0, pos.saturating_add(5_000).min(length)));
+        text.sizeToFit();
+    }
     text.scrollRangeToVisible(range);
     let Some(view) = text.enclosingScrollView() else { return 0.0 };
     let (Some(layout), Some(container)) =

@@ -18,8 +18,12 @@ Un lecteur **Markdown** *natif*, écrit en Rust. Voici du `code en ligne`, du ~~
 ## Code
 
 ```rust
+/// Salue quelqu'un.
 fn main() {
-    println!("Bonjour !");
+    let times: u32 = 3;
+    for _ in 0..times {
+        println!("Bonjour !"); // en couleur
+    }
 }
 ```
 

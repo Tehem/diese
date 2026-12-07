@@ -56,7 +56,7 @@ pub fn rows(doc: &Document) -> Vec<Row> {
             let para = &doc.paras[r.para as usize];
             if para.heading > 0 {
                 Kind::Heading
-            } else if para.code || r.flags & render::CODE != 0 {
+            } else if (para.code && !para.raw) || r.flags & render::CODE != 0 {
                 Kind::Code
             } else if r.link.is_some() {
                 Kind::Link
