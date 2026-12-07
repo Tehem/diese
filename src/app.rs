@@ -1,6 +1,8 @@
 //! Fenêtres, menus, ouverture de fichiers et rechargement automatique.
 
-use crate::{percent_decode, render, style};
+use crate::minimap::{self, Minimap};
+use crate::render::{self, Document};
+use crate::{outline, percent_decode, source, style};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -15,13 +17,57 @@ use std::time::{Instant, SystemTime};
 const SCALE_KEY: &str = "scale";
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const COLUMN: f64 = 780.0;
+const MINIMAP_KEY: &str = "hideMinimap";
+const STATUS_KEY: &str = "hideStatusBar";
+const STATUS_HEIGHT: f64 = 24.0;
 
 struct Doc {
     path: PathBuf,
     window: Retained<NSWindow>,
     text: Retained<NSTextView>,
+    scroll: Retained<NSScrollView>,
+    minimap: Retained<Minimap>,
+    status: Retained<NSView>,
+    position: Retained<NSTextField>,
+    details: Retained<NSTextField>,
     anchors: RefCell<HashMap<String, usize>>,
+    info: RefCell<Info>,
+    /// La dernière action est un clic ou une sélection (et non un défilement).
+    cursor: Cell<bool>,
     stamp: Cell<Option<(SystemTime, u64)>>,
+}
+
+/// Données de la barre d'état, calculées au chargement.
+#[derive(Default)]
+struct Info {
+    lines: Vec<(usize, u32)>,
+    total_lines: usize,
+    summary: String,
+}
+
+/// 12345 -> « 12 345 ».
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('\u{202f}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} o"),
+        1024..1_048_576 => format!("{} Ko", bytes / 1024),
+        _ => format!("{:.1} Mo", bytes as f64 / 1_048_576.0).replace('.', ","),
+    }
+}
+
+fn hidden(key: &str) -> bool {
+    NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(key))
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -29,7 +75,7 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
-fn read(path: &Path) -> Result<String, String> {
+fn read(path: &Path) -> Result<source::Source, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("Ce n'est pas un fichier.".into());
@@ -38,11 +84,7 @@ fn read(path: &Path) -> Result<String, String> {
         return Err("Fichier trop volumineux (plus de 32 Mo).".into());
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut s = String::from_utf8_lossy(&bytes).into_owned();
-    if s.starts_with('\u{feff}') {
-        s.remove(0);
-    }
-    Ok(s)
+    Ok(source::decode(bytes))
 }
 
 impl Doc {
@@ -51,31 +93,109 @@ impl Doc {
         let started = Instant::now();
         let now = stamp(&self.path);
         let source = read(&self.path)?;
-        let doc = render::render(&source);
+        let doc = render::render(&source.text);
         let parsed = started.elapsed();
         let base = self.path.parent().unwrap_or(Path::new("/"));
         let content = style::attributed(&doc, base, scale);
         let styled = started.elapsed();
 
-        let origin = self.text.visibleRect().origin;
+        // La mise en page paresseuse accélère les très gros fichiers, mais AppKit
+        // calcule des positions fausses avec les tableaux et autres blocs.
+        if let Some(layout) = unsafe { self.text.layoutManager() } {
+            let plain = doc.paras.iter().all(|p| p.blocks.is_empty());
+            layout.setAllowsNonContiguousLayout(plain && doc.text.len() > 500_000);
+        }
+        let origin = self.scroll.documentVisibleRect().origin;
         if let Some(storage) = unsafe { self.text.textStorage() } {
             storage.setAttributedString(&content);
         }
         self.text.scrollPoint(origin);
+        self.minimap.set_rows(outline::rows(&doc));
+
+        let words = doc.text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
+        *self.info.borrow_mut() = Info {
+            total_lines: source.lines,
+            summary: [
+                format!("{} mots", grouped(words)),
+                format!("{} min de lecture", words.div_ceil(230).max(1)),
+                human_size(now.map_or(0, |(_, size)| size)),
+                source.encoding.to_owned(),
+                source.line_ending.to_owned(),
+                format!("{:.0} %", scale * 100.0),
+            ]
+            .join("   ·   "),
+            lines: doc.lines,
+        };
         *self.anchors.borrow_mut() = doc.anchors;
         self.stamp.set(now);
+        self.cursor.set(false);
+        self.refresh();
 
         if std::env::var_os("DIESE_TIMING").is_some() {
             eprintln!(
                 "{} : {} Ko, analyse {:.1?}, styles {:.1?}, total {:.1?}",
                 self.path.display(),
-                source.len() / 1024,
+                source.text.len() / 1024,
                 parsed,
                 styled - parsed,
                 started.elapsed()
             );
         }
         Ok(())
+    }
+
+    /// Plage de caractères visible, mesurée aux deux extrémités de la zone affichée.
+    fn visible_chars(&self) -> NSRange {
+        let rect = self.scroll.documentVisibleRect();
+        let side = self.text.textContainerInset().width;
+        let top = NSPoint::new(side + 1.0, rect.origin.y + 1.0);
+        let bottom = NSPoint::new(rect.size.width - side - 1.0, rect.origin.y + rect.size.height - 1.0);
+        let start = self.text.characterIndexForInsertionAtPoint(top);
+        let end = self.text.characterIndexForInsertionAtPoint(bottom);
+        NSRange::new(start, end.saturating_sub(start))
+    }
+
+    /// Met à jour la minimap et la barre d'état.
+    fn refresh(&self) {
+        let visible = self.visible_chars();
+        let end = visible.location + visible.length;
+        self.minimap.set_visible(visible.location, end);
+
+        let info = self.info.borrow();
+        let selection = NSText::selectedRange(&self.text);
+        let anchor = if self.cursor.get() { selection.location } else { visible.location };
+        let line = Document::line_at(&info.lines, anchor);
+        let length = self.text.string().length();
+        let percent = if end >= length && visible.location == 0 {
+            100
+        } else {
+            let hidden = length.saturating_sub(visible.length).max(1);
+            (visible.location * 100 / hidden).min(100)
+        };
+        let mut position = format!("Ligne {} sur {}   ·   {percent} %", grouped(line as usize), grouped(info.total_lines));
+        if selection.length > 0 && selection.location + selection.length <= length {
+            let selected = self.text.string().substringWithRange(selection).to_string().chars().count();
+            position += &format!("   ·   {} caractères sélectionnés", grouped(selected));
+        }
+        self.position.setStringValue(&NSString::from_str(&position));
+        self.details.setStringValue(&NSString::from_str(&info.summary));
+    }
+
+    /// Place le texte, la minimap et la barre d'état selon les réglages.
+    fn arrange(&self) {
+        let Some(content) = self.window.contentView() else { return };
+        let size = content.bounds().size;
+        let (no_map, no_status) = (hidden(MINIMAP_KEY), hidden(STATUS_KEY));
+        let bottom = if no_status { 0.0 } else { STATUS_HEIGHT };
+        let right = if no_map { 0.0 } else { minimap::WIDTH };
+        self.status.setHidden(no_status);
+        self.minimap.setHidden(no_map);
+        let height = size.height - bottom;
+        self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, bottom), NSSize::new(size.width - right, height)));
+        self.minimap.setFrame(NSRect::new(
+            NSPoint::new(size.width - minimap::WIDTH, bottom),
+            NSSize::new(minimap::WIDTH, height),
+        ));
     }
 }
 
@@ -218,6 +338,15 @@ define_class!(
     unsafe impl NSTextDelegate for Delegate {}
 
     unsafe impl NSTextViewDelegate for Delegate {
+        #[unsafe(method(textViewDidChangeSelection:))]
+        fn selection_changed(&self, n: &NSNotification) {
+            let Some(object) = n.object() else { return };
+            self.refresh_where(true, |d| {
+                let v: &AnyObject = &d.text;
+                std::ptr::eq(v, &*object)
+            });
+        }
+
         #[unsafe(method(textView:clickedOnLink:atIndex:))]
         fn clicked_link(&self, view: &NSTextView, link: &AnyObject, _index: usize) -> bool {
             if let Some(s) = link.downcast_ref::<NSString>() {
@@ -271,6 +400,26 @@ define_class!(
             };
         }
 
+        /// Défilement ou redimensionnement d'une vue.
+        #[unsafe(method(viewMoved:))]
+        fn view_moved(&self, n: &NSNotification) {
+            let Some(object) = n.object() else { return };
+            self.refresh_where(false, |d| {
+                let v: &AnyObject = &d.scroll.contentView();
+                std::ptr::eq(v, &*object)
+            });
+        }
+
+        #[unsafe(method(toggleMinimap:))]
+        fn toggle_minimap(&self, _s: Option<&AnyObject>) {
+            self.toggle(MINIMAP_KEY);
+        }
+
+        #[unsafe(method(toggleStatusBar:))]
+        fn toggle_status_bar(&self, _s: Option<&AnyObject>) {
+            self.toggle(STATUS_KEY);
+        }
+
         #[unsafe(method(reload:))]
         fn reload(&self, _s: Option<&AnyObject>) {
             let key = NSApplication::sharedApplication(self.mtm()).keyWindow();
@@ -321,6 +470,26 @@ impl Delegate {
         unsafe { msg_send![super(this), init] }
     }
 
+    fn refresh_where(&self, cursor: bool, matches: impl Fn(&Doc) -> bool) {
+        // `try_borrow` : AppKit peut notifier pendant la fermeture d'une fenêtre.
+        let Ok(docs) = self.ivars().docs.try_borrow() else { return };
+        let doc = docs.iter().find(|d| matches(d)).cloned();
+        drop(docs);
+        if let Some(doc) = doc {
+            doc.cursor.set(cursor);
+            doc.refresh();
+        }
+    }
+
+    fn toggle(&self, key: &str) {
+        NSUserDefaults::standardUserDefaults().setBool_forKey(!hidden(key), &NSString::from_str(key));
+        let docs = self.ivars().docs.borrow().clone();
+        for doc in docs {
+            doc.arrange();
+            doc.refresh();
+        }
+    }
+
     fn alert(&self, path: &Path, message: &str) {
         let alert = NSAlert::new(self.mtm());
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -358,6 +527,7 @@ impl Delegate {
         self.ivars().docs.borrow_mut().push(doc.clone());
         doc.window.makeKeyAndOrderFront(None);
         doc.window.makeFirstResponder(Some(&doc.text));
+        doc.refresh();
         if let Some(p) = doc.path.to_str() {
             let url = NSURL::fileURLWithPath(&NSString::from_str(p));
             NSDocumentController::sharedDocumentController(self.mtm()).noteNewRecentDocumentURL(&url);
@@ -414,26 +584,89 @@ impl Delegate {
         if let Some(container) = unsafe { text.textContainer() } {
             container.setWidthTracksTextView(true);
         }
-        // Mise en page paresseuse : seul le texte visible est calculé.
-        if let Some(layout) = unsafe { text.layoutManager() } {
-            layout.setAllowsNonContiguousLayout(true);
-        }
         text.setDelegate(Some(ProtocolObject::from_ref(self)));
 
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
         scroll.setHasVerticalScroller(true);
         scroll.setDocumentView(Some(&text));
-        window.setContentView(Some(&scroll));
-        text.setFrameSize(scroll.contentSize());
-        text.updateDragTypeRegistration();
+        scroll.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let minimap = Minimap::new(mtm, frame, text.clone());
+        minimap.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let (status, position, details) = self.status_bar(frame.size.width);
 
-        Rc::new(Doc {
+        let content = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        content.addSubview(&scroll);
+        content.addSubview(&minimap);
+        content.addSubview(&status);
+        window.setContentView(Some(&content));
+
+        let clip = scroll.contentView();
+        clip.setPostsBoundsChangedNotifications(true);
+        clip.setPostsFrameChangedNotifications(true);
+        let center = NSNotificationCenter::defaultCenter();
+        let observer: &AnyObject = self;
+        for name in unsafe { [NSViewBoundsDidChangeNotification, NSViewFrameDidChangeNotification] } {
+            unsafe { center.addObserver_selector_name_object(observer, sel!(viewMoved:), Some(name), Some(&clip)) };
+        }
+
+        let doc = Rc::new(Doc {
             path,
             window,
             text,
+            scroll,
+            minimap,
+            status,
+            position,
+            details,
             anchors: RefCell::default(),
+            info: RefCell::default(),
+            cursor: Cell::new(false),
             stamp: Cell::new(None),
-        })
+        });
+        doc.arrange();
+        doc.text.setFrameSize(doc.scroll.contentSize());
+        doc.text.updateDragTypeRegistration();
+        doc
+    }
+
+    /// Barre d'état : position à gauche, informations du fichier à droite.
+    fn status_bar(&self, width: f64) -> (Retained<NSView>, Retained<NSTextField>, Retained<NSTextField>) {
+        let mtm = self.mtm();
+        let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let bar = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, width, STATUS_HEIGHT));
+        bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+
+        let line = NSBox::initWithFrame(NSBox::alloc(mtm), rect(0.0, STATUS_HEIGHT - 1.0, width, 1.0));
+        line.setBoxType(NSBoxType::Separator);
+        line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        bar.addSubview(&line);
+
+        let label = |x: f64, w: f64| {
+            let field = NSTextField::labelWithString(ns_string!(""), mtm);
+            field.setFrame(rect(x, 3.0, w, 16.0));
+            field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(11.0, unsafe {
+                NSFontWeightRegular
+            })));
+            field.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            bar.addSubview(&field);
+            field
+        };
+        let split = (width * 0.4).floor();
+        let position = label(10.0, split - 10.0);
+        position.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMaxXMargin,
+        );
+        let details = label(split, width - split - 10.0);
+        details.setAlignment(NSTextAlignment::Right);
+        details.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinXMargin,
+        );
+        (bar, position, details)
     }
 
     /// Liens : web et courriel vers le système, Markdown local dans l'appli,
@@ -509,6 +742,8 @@ impl Delegate {
             sel!(zoomIn:),
             sel!(zoomOut:),
             sel!(zoomReset:),
+            sel!(toggleMinimap:),
+            sel!(toggleStatusBar:),
         ];
         if own.contains(&action) {
             let target: &AnyObject = self;
@@ -575,6 +810,10 @@ impl Delegate {
         add(&m, "Agrandir le texte", sel!(zoomIn:), "+");
         add(&m, "Réduire le texte", sel!(zoomOut:), "-");
         add(&m, "Taille réelle", sel!(zoomReset:), "0");
+        separator(&m);
+        add(&m, "Afficher/masquer la minimap", sel!(toggleMinimap:), "m")
+            .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
+        add(&m, "Afficher/masquer la barre d'état", sel!(toggleStatusBar:), "/");
         separator(&m);
         add(&m, "Plein écran", sel!(toggleFullScreen:), "f")
             .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Control);

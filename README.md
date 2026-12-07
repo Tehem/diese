@@ -1,3 +1,5 @@
+<img src="macos/icon.png" width="128" alt="Icône de Dièse">
+
 # Dièse `#`
 
 Un lecteur Markdown **natif**, rapide et léger pour macOS, écrit en Rust.
@@ -8,6 +10,8 @@ Pas de webview ni d'Electron : AppKit et [pulldown-cmark](https://github.com/pul
 - Titres, listes, cases à cocher, citations, blocs de code, tableaux, notes de bas de page
 - Images locales, liens internes et liens vers d'autres fichiers Markdown
 - Rechargement automatique quand le fichier change
+- Minimap à droite : aperçu du document, clic ou glissement pour naviguer (⌃⌘M)
+- Barre d'état : ligne du fichier, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom (⌘/)
 - Recherche (⌘F), zoom (⌘+ / ⌘- / ⌘0), impression, mode clair et sombre
 - Ouverture depuis le Finder, glisser-déposer, fichiers récents
 
@@ -43,6 +47,8 @@ DIESE_TIMING=1 dist/Dièse.app/Contents/MacOS/diese demo.md
 |---|---|
 | `src/render.rs` | Markdown → texte et plages de style (sans AppKit) |
 | `src/style.rs` | Plages de style → `NSAttributedString` |
+| `src/source.rs` | Encodage et fins de ligne |
+| `src/outline.rs`, `src/minimap.rs` | Silhouette du document et vue minimap |
 | `src/app.rs` | Fenêtres, menus, liens, rechargement |
 
 ## Choix de sécurité
