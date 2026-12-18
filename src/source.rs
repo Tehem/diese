@@ -42,13 +42,89 @@ pub fn decode(bytes: Vec<u8>) -> Source {
     };
     let newlines = text.bytes().filter(|&b| b == b'\n').count();
     let crlf = text.matches("\r\n").count();
-    let line_ending = match (crlf, newlines - crlf) {
-        (0, _) => "LF",
-        (_, 0) => "CRLF",
-        _ => "LF + CRLF",
+    // Un fichier uniquement en CR n'a aucun `\n` : il ne faut pas l'étiqueter LF.
+    let line_ending = if text.contains('\r') && crlf == 0 && newlines == 0 {
+        "CR"
+    } else {
+        match (crlf, newlines - crlf) {
+            (0, _) => "LF",
+            (_, 0) => "CRLF",
+            _ => "LF + CRLF",
+        }
     };
-    let unterminated = !text.is_empty() && !text.ends_with('\n');
-    Source { lines: newlines + usize::from(unterminated), text, encoding, line_ending }
+    let (breaks, terminated) = if line_ending == "CR" {
+        (text.bytes().filter(|&b| b == b'\r').count(), text.ends_with('\r'))
+    } else {
+        (newlines, text.ends_with('\n'))
+    };
+    let unterminated = !text.is_empty() && !terminated;
+    Source { lines: breaks + usize::from(unterminated), text, encoding, line_ending }
+}
+
+/// Forme d'édition : un seul type de saut, `\n`. L'étiquette d'origine sert à réécrire.
+pub fn normalize(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Réécrit le texte dans l'encodage et les fins de ligne d'origine.
+/// Un caractère absent de Windows-1252 fait basculer le fichier en UTF-8.
+pub fn encode(text: &str, encoding: &str, ending: &str) -> (Vec<u8>, &'static str) {
+    let body = match ending {
+        "CRLF" => text.replace('\n', "\r\n"),
+        "CR" => text.replace('\n', "\r"),
+        _ => text.to_owned(),
+    };
+    match encoding {
+        "UTF-16 LE" => (utf16_bytes(&body, true), "UTF-16 LE"),
+        "UTF-16 BE" => (utf16_bytes(&body, false), "UTF-16 BE"),
+        "UTF-8 BOM" => {
+            let mut bytes = vec![0xef, 0xbb, 0xbf];
+            bytes.extend(body.as_bytes());
+            (bytes, "UTF-8 BOM")
+        }
+        "Windows-1252" => match cp1252_encode(&body) {
+            Some(bytes) => (bytes, "Windows-1252"),
+            None => (body.into_bytes(), "UTF-8"),
+        },
+        _ => (body.into_bytes(), "UTF-8"),
+    }
+}
+
+fn utf16_bytes(text: &str, le: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + text.len() * 2);
+    out.extend_from_slice(if le { &[0xff, 0xfe] } else { &[0xfe, 0xff] });
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&if le { unit.to_le_bytes() } else { unit.to_be_bytes() });
+    }
+    out
+}
+
+fn cp1252_encode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        let b = if (c as u32) < 0x80 || ((c as u32) >= 0xA0 && (c as u32) <= 0xFF) {
+            c as u8
+        } else {
+            0x80_u8 + u8::try_from(CP1252.iter().position(|&ch| ch == c)?).ok()?
+        };
+        out.push(b);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -67,5 +143,45 @@ mod tests {
         assert_eq!((s.text.as_str(), s.encoding), ("été €\na\r\n", "Windows-1252"));
         assert_eq!(s.line_ending, "LF + CRLF");
         assert_eq!(decode(Vec::new()).lines, 0);
+        assert_eq!(decode(b"a\rb\r".to_vec()).line_ending, "CR");
+    }
+
+    #[test]
+    fn normalize_and_encode_roundtrip() {
+        let s = decode(b"a\r\nb\r\n".to_vec());
+        let text = normalize(&s.text);
+        assert_eq!(text, "a\nb\n");
+        let (bytes, encoding) = encode(&text, s.encoding, s.line_ending);
+        assert_eq!(encoding, "UTF-8");
+        assert_eq!(decode(bytes).text, "a\r\nb\r\n");
+
+        let s = decode(b"\xef\xbb\xbf# x\n".to_vec());
+        let (bytes, encoding) = encode(&normalize(&s.text), s.encoding, s.line_ending);
+        assert_eq!((encoding, decode(bytes).text.as_str()), ("UTF-8 BOM", "# x\n"));
+
+        let s = decode(vec![0xff, 0xfe, 0xe9, 0, b'\n', 0]);
+        let (bytes, encoding) = encode(&s.text, s.encoding, s.line_ending);
+        assert_eq!(encoding, "UTF-16 LE");
+        assert_eq!(decode(bytes).text, "é\n");
+
+        let s = decode(vec![0xfe, 0xff, 0, 0xe9, 0, b'\n']);
+        let (bytes, encoding) = encode(&s.text, s.encoding, s.line_ending);
+        assert_eq!(encoding, "UTF-16 BE");
+        assert_eq!(decode(bytes).text, "é\n");
+
+        let s = decode(b"\xe9t\xe9 \x80\n".to_vec());
+        let (bytes, encoding) = encode(&normalize(&s.text), s.encoding, "LF");
+        assert_eq!(encoding, "Windows-1252");
+        assert_eq!(bytes, b"\xe9t\xe9 \x80\n");
+
+        let (bytes, encoding) = encode("a\nb\n", "UTF-8", "CR");
+        assert_eq!((encoding, bytes.as_slice()), ("UTF-8", &b"a\rb\r"[..]));
+        assert_eq!(decode(bytes).line_ending, "CR");
+
+        let (bytes, encoding) = encode("a\nb\n", "UTF-8", "LF + CRLF");
+        assert_eq!((encoding, bytes.as_slice()), ("UTF-8", &b"a\nb\n"[..]));
+
+        let (bytes, encoding) = encode("你好\n", "Windows-1252", "LF");
+        assert_eq!((encoding, bytes.as_slice()), ("UTF-8", "你好\n".as_bytes()));
     }
 }
