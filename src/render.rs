@@ -4,6 +4,7 @@
 use crate::highlight::{self, Token};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Conteneur visuel (devient un `NSTextBlock`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +47,20 @@ pub const CODE: u8 = 8;
 pub const DIM: u8 = 16;
 pub const SUPER: u8 = 32;
 
+/// Correspondance entre le texte affiché et la source Markdown.
+/// Les positions affichées sont en UTF-16, les positions source en octets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub out: usize,
+    pub out_len: usize,
+    pub src: usize,
+    pub src_len: usize,
+    /// Le texte affiché est exactement `source[src..src + src_len]`.
+    pub direct: bool,
+    /// À l'intérieur d'un bloc de code : Entrée insère un seul saut de ligne.
+    pub code: bool,
+}
+
 /// Plage de texte homogène. Les longueurs sont en unités UTF-16 (celles de `NSString`).
 #[derive(Debug)]
 pub struct Run {
@@ -76,6 +91,8 @@ pub struct Document {
     pub paras: Vec<Para>,
     pub links: Vec<String>,
     pub images: Vec<String>,
+    /// Couverture de la source, dans l'ordre. Vide pour le texte brut.
+    pub spans: Vec<Span>,
     /// (position UTF-16, ligne du fichier source), par positions croissantes.
     pub lines: Vec<(usize, u32)>,
     /// Ancre -> position UTF-16 du titre.
@@ -87,8 +104,16 @@ struct List {
     tight: bool,
 }
 
-#[derive(Default)]
-struct Builder {
+struct CodeBuf {
+    lang: String,
+    text: String,
+    line: u32,
+    src_start: usize,
+    src_end: usize,
+}
+
+struct Builder<'a> {
+    source: &'a str,
     doc: Document,
     para_ids: HashMap<Para, u32>,
     len16: usize,
@@ -98,6 +123,18 @@ struct Builder {
     blocks: Vec<Block>,
     lists: Vec<List>,
     marker: Option<String>,
+    /// Début de l'élément de liste courant (`- `, `1. `), pas encore émis.
+    item_at: Option<usize>,
+    /// Fin connue de la puce (début d'un bloc de code dans l'élément).
+    marker_limit: Option<usize>,
+    /// Marqueur ou ligne de langage dont la fin source sera connue plus tard.
+    patch: Option<usize>,
+    /// Octets de source déjà couverts par `spans`.
+    covered: usize,
+    /// Fin de l'événement `End` en cours, pour rattacher le saut de ligne.
+    closing: Option<usize>,
+    /// Plage source de l'événement en cours.
+    src: Range<usize>,
     bold: u32,
     italic: u32,
     strike: u32,
@@ -115,18 +152,21 @@ struct Builder {
     in_meta: bool,
     /// Bloc HTML en cours : il arrive ligne par ligne.
     html: Option<String>,
+    html_at: Range<usize>,
     html_line: u32,
-    /// Bloc de code en cours : (langage, code, première ligne). Il est coloré
-    /// en une fois, un commentaire pouvant courir sur plusieurs lignes.
-    code: Option<(String, String, u32)>,
+    /// Bloc de code en cours. Il est coloré en une fois : un commentaire
+    /// peut courir sur plusieurs lignes.
+    code: Option<CodeBuf>,
+    /// Début de la balise ouvrante (```` ``` ````), pour la ligne de langage.
+    fence_at: usize,
     token: Token,
     /// Ligne source de l'événement en cours (à partir de 1).
     line: u32,
-    /// Texte alternatif de l'image en cours.
-    image: Option<(String, String)>,
+    /// Image en cours : url, texte alternatif, plage source.
+    image: Option<(String, String, Range<usize>)>,
 }
 
-impl Builder {
+impl Builder<'_> {
     fn id(&mut self) -> u32 {
         self.next_block += 1;
         self.next_block
@@ -187,6 +227,118 @@ impl Builder {
         self.open = !s.ends_with('\n');
     }
 
+    fn add_span(&mut self, out: usize, out_len: usize, src: usize, src_len: usize, direct: bool) {
+        if out_len == 0 && src_len == 0 {
+            return;
+        }
+        self.doc.spans.push(Span { out, out_len, src, src_len, direct, code: self.in_code });
+    }
+
+    /// Complète le marqueur ou la ligne de langage dont la fin vient d'être connue.
+    fn patch_to(&mut self, until: usize) {
+        let Some(i) = self.patch.take() else { return };
+        let span = &mut self.doc.spans[i];
+        if until >= span.src {
+            span.src_len = until - span.src;
+            self.covered = self.covered.max(until);
+        }
+    }
+
+    /// Source non affichée (balises, `**`, `|`) : elle reste au curseur courant.
+    fn hole(&mut self, until: usize) {
+        self.patch_to(until);
+        if until <= self.covered {
+            return;
+        }
+        let len = until - self.covered;
+        if let Some(last) = self.doc.spans.last_mut()
+            && last.out_len == 0
+            && last.out == self.len16
+            && last.src + last.src_len == self.covered
+        {
+            last.src_len += len;
+        } else {
+            self.add_span(self.len16, 0, self.covered, len, false);
+        }
+        self.covered = until;
+    }
+
+    /// Écrit `s` en le rattachant à `range`. Les échappements restent éditables.
+    fn mapped(&mut self, s: &str, flags: u8, link: Option<u32>, image: Option<u32>, range: Range<usize>) {
+        if range.start > self.covered {
+            self.hole(range.start);
+        } else {
+            self.patch_to(range.start);
+        }
+        let slice = &self.source[range.start..range.end.min(self.source.len())];
+        if slice == s {
+            self.add_span(self.len16, utf16_len(s), range.start, slice.len(), true);
+        } else if !s.is_empty() && slice.match_indices(s).nth(1).is_none() && let Some(at) = slice.find(s) {
+            // La plage de l'événement déborde (`code`, balise) : la syntaxe
+            // autour du texte reste invisible et le texte, lui, est direct.
+            if at > 0 {
+                self.add_span(self.len16, 0, range.start, at, false);
+            }
+            let u = utf16_len(s);
+            self.add_span(self.len16, u, range.start + at, s.len(), true);
+            let after = slice.len() - at - s.len();
+            if after > 0 {
+                self.add_span(self.len16 + u, 0, range.start + at + s.len(), after, false);
+            }
+        } else {
+            self.align(s, range.start, slice);
+        }
+        self.raw(s, flags, link, image);
+        self.covered = self.covered.max(range.end);
+    }
+
+    fn align(&mut self, rendered: &str, base: usize, slice: &str) {
+        let mut out = self.len16;
+        let mut si = 0usize;
+        let mut ri = 0usize;
+        while ri < rendered.len() && si < slice.len() {
+            let rc = rendered[ri..].chars().next().unwrap_or('\0');
+            let rlen = rc.len_utf8().max(1);
+            if slice[si..].starts_with(rc) {
+                let (start_si, start_out) = (si, out);
+                while ri < rendered.len() && si < slice.len() {
+                    let c = rendered[ri..].chars().next().unwrap_or('\0');
+                    if !slice[si..].starts_with(c) {
+                        break;
+                    }
+                    si += c.len_utf8();
+                    ri += c.len_utf8();
+                    out += c.len_utf16();
+                }
+                self.add_span(start_out, out - start_out, base + start_si, si - start_si, true);
+                continue;
+            }
+            if slice.as_bytes()[si] == b'\\' && slice[si + 1..].starts_with(rc) {
+                let slen = 1 + rc.len_utf8();
+                let u = rc.len_utf16();
+                self.add_span(out, u, base + si, slen, false);
+                si += slen;
+                ri += rlen;
+                out += u;
+                continue;
+            }
+            if let Some((se, produced)) = html_entity(&slice[si..])
+                && rendered[ri..].starts_with(produced)
+            {
+                let u = utf16_len(produced);
+                self.add_span(out, u, base + si, se, false);
+                si += se;
+                ri += produced.len();
+                out += u;
+                continue;
+            }
+            break;
+        }
+        if ri < rendered.len() || si < slice.len() {
+            self.add_span(out, utf16_len(&rendered[ri..]), base + si, slice.len() - si, false);
+        }
+    }
+
     fn map_line(&mut self, pos: usize, line: u32) {
         if self.doc.lines.last().is_none_or(|&(p, l)| p < pos && l != line) {
             self.doc.lines.push((pos, line));
@@ -208,26 +360,62 @@ impl Builder {
             blocks: self.blocks.clone(),
         };
         if let Some(m) = marker {
+            let start = self.item_at.take().unwrap_or(self.covered);
+            if start > self.covered {
+                self.hole(start);
+            }
             let flags = if m.starts_with(['☐', '☑']) { 0 } else { DIM };
-            self.raw(&format!("{m}\t"), flags, None, None);
+            let text = format!("{m}\t");
+            let end = self.marker_limit.take().filter(|&e| e >= start);
+            let src_len = end.map_or(0, |e| e - start);
+            self.add_span(self.len16, utf16_len(&text), start, src_len, false);
+            if src_len == 0 {
+                self.patch = Some(self.doc.spans.len() - 1);
+            } else {
+                self.covered = start + src_len;
+            }
+            self.raw(&text, flags, None, None);
         }
+        self.marker_limit = None;
         // Ouvert même sans contenu : le texte qui suit garde ce style.
         self.open = true;
     }
 
     fn end_para(&mut self) {
-        if self.open {
-            self.raw("\n", 0, None, None);
+        if !self.open {
+            return;
         }
+        // La puce d'un élément vide s'arrête avant le saut de ligne final.
+        if let Some(end) = self.closing {
+            let end = end.min(self.source.len());
+            let nl = self.source[..end].bytes().rev().take_while(|&b| b == b'\n').count();
+            self.patch_to(end.saturating_sub(nl));
+        }
+        let end = self.closing.filter(|&e| e > self.covered && e <= self.source.len());
+        if let Some(end) = end {
+            let hole = &self.source[self.covered..end];
+            if !hole.is_empty() && hole.bytes().all(|b| b == b'\n') {
+                self.add_span(self.len16, 1, self.covered, hole.len(), hole == "\n");
+                self.covered = end;
+            } else {
+                self.add_span(self.len16, 1, self.covered, 0, false);
+            }
+        } else {
+            self.add_span(self.len16, 1, self.covered, 0, false);
+        }
+        self.raw("\n", 0, None, None);
     }
 
-    /// Texte en ligne : crée un paragraphe implicite si besoin (listes serrées).
-    fn inline(&mut self, s: &str, extra: u8) {
+    fn inline_at(&mut self, s: &str, extra: u8, range: Range<usize>) {
         if !self.open {
             self.start_para(0, false);
         }
         let flags = self.flags() | extra;
-        self.raw(s, flags, self.link, None);
+        if range.is_empty() {
+            self.raw(s, flags, self.link, None);
+        } else {
+            self.mapped(s, flags, self.link, None, range);
+        }
     }
 
     fn link_id(&mut self, url: &str) -> u32 {
@@ -237,19 +425,32 @@ impl Builder {
 
     /// Écrit le bloc de code, jeton par jeton. Chaque ligne est un paragraphe.
     fn flush_code(&mut self) {
-        let Some((lang, code, first_line)) = self.code.take() else { return };
-        self.line = first_line;
+        let Some(buf) = self.code.take() else { return };
+        self.line = buf.line;
+        if buf.text.is_empty() {
+            return;
+        }
+        self.hole(buf.src_start);
+        let aligned = self.source.get(buf.src_start..buf.src_end).is_some_and(|s| s == buf.text);
+        if !aligned && !buf.text.is_empty() {
+            self.add_span(self.len16, utf16_len(&buf.text), buf.src_start, buf.src_end.saturating_sub(buf.src_start), false);
+            self.covered = self.covered.max(buf.src_end);
+        }
         let mut done = 0;
-        for (start, end, token) in highlight::highlight(&lang, &code) {
-            self.code_piece(&code[done..start], Token::Plain);
-            self.code_piece(&code[start..end], token);
+        for (start, end, token) in highlight::highlight(&buf.lang, &buf.text) {
+            self.code_piece(&buf.text[done..start], Token::Plain, buf.src_start + done, aligned);
+            self.code_piece(&buf.text[start..end], token, buf.src_start + start, aligned);
             done = end;
         }
-        self.code_piece(&code[done..], Token::Plain);
+        self.code_piece(&buf.text[done..], Token::Plain, buf.src_start + done, aligned);
     }
 
-    fn code_piece(&mut self, piece: &str, token: Token) {
+    fn code_piece(&mut self, piece: &str, token: Token, src: usize, aligned: bool) {
         self.token = token;
+        if aligned && !piece.is_empty() {
+            self.add_span(self.len16, utf16_len(piece), src, piece.len(), true);
+            self.covered = src + piece.len();
+        }
         self.raw(piece, CODE, None, None);
         self.token = Token::Plain;
         self.line += piece.matches('\n').count() as u32;
@@ -258,6 +459,8 @@ impl Builder {
     fn start_code(&mut self) {
         let id = self.id();
         self.blocks.push(Block::Code(id));
+        // La puce, s'il y en a une, s'arrête où le bloc commence.
+        self.marker_limit = Some(self.fence_at);
         self.start_para(0, true);
         self.in_code = true;
     }
@@ -266,6 +469,7 @@ impl Builder {
         self.flush_code();
         // La dernière ligne doit être terminée pour appartenir au bloc.
         if !self.doc.text.ends_with('\n') || self.doc.runs.last().is_none_or(|r| r.flags & CODE == 0) {
+            self.add_span(self.len16, 1, self.covered, 0, false);
             self.raw("\n", CODE, None, None);
         }
         self.open = false;
@@ -273,67 +477,118 @@ impl Builder {
         self.blocks.pop();
     }
 
-    fn html(&mut self, html: &str, block: bool) {
-        let text = strip_html(html);
-        let text = if block { text.trim() } else { &text };
+    fn html_block(&mut self, html: &str, block: bool, range: Range<usize>) {
+        let owned = strip_html(html);
+        let text = if block { owned.trim() } else { owned.as_str() };
         if text.is_empty() {
+            self.hole(range.end.min(self.source.len()));
             return;
         }
-        if block {
+        if !self.open {
             self.start_para(0, false);
-            let text = text.replace('\n', "\u{2028}");
-            self.inline(&text, 0);
+        }
+        let text = text.replace('\n', "\u{2028}");
+        self.hole(range.start);
+        self.add_span(self.len16, utf16_len(&text), range.start, range.end.saturating_sub(range.start), false);
+        self.raw(&text, self.flags(), self.link, None);
+        self.covered = self.covered.max(range.end);
+        if block {
             self.end_para();
-        } else {
-            self.inline(&text.replace('\n', "\u{2028}"), 0);
         }
     }
 
     fn event(&mut self, event: Event) {
+        let range = self.src.clone();
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(t) => {
-                if let Some((_, alt)) = &mut self.image {
+                if let Some((_, alt, _)) = &mut self.image {
                     alt.push_str(&t);
                 } else if self.in_code || self.in_meta {
                     let line = self.line;
                     let lang = if self.in_meta { "yaml" } else { "" };
-                    let (_, code, _) = self.code.get_or_insert_with(|| (lang.to_owned(), String::new(), line));
-                    code.push_str(&t);
+                    let fresh = self.code.is_none();
+                    let buf = self.code.get_or_insert_with(|| CodeBuf {
+                        lang: lang.to_owned(),
+                        text: String::new(),
+                        line,
+                        src_start: range.start,
+                        src_end: range.start,
+                    });
+                    let empty = buf.text.is_empty();
+                    if empty {
+                        buf.src_start = range.start;
+                    }
+                    buf.text.push_str(&t);
+                    buf.src_end = range.end;
+                    if fresh || empty {
+                        // La ligne de langage couvre la balise ouvrante, jusqu'au code.
+                        self.patch_to(range.start);
+                    }
                 } else {
-                    self.inline(&t, 0);
+                    self.inline_at(&t, 0, range);
                 }
             }
             Event::Code(t) => match &mut self.image {
-                Some((_, alt)) => alt.push_str(&t),
-                None => self.inline(&t, CODE),
+                Some((_, alt, _)) => alt.push_str(&t),
+                None => self.inline_at(&t, CODE, range),
             },
-            Event::InlineMath(t) | Event::DisplayMath(t) => self.inline(&t, CODE),
-            Event::Html(h) => match &mut self.html {
-                Some(buffer) => buffer.push_str(&h),
-                None => self.html(&h, true),
-            },
-            Event::InlineHtml(h) => self.html(&h, false),
-            Event::SoftBreak => self.inline(" ", 0),
-            Event::HardBreak => self.inline("\u{2028}", 0),
+            Event::InlineMath(t) | Event::DisplayMath(t) => self.inline_at(&t, CODE, range),
+            Event::Html(h) => {
+                if let Some(buffer) = self.html.as_mut() {
+                    buffer.push_str(&h);
+                } else {
+                    self.html_block(&h, true, range);
+                }
+            }
+            Event::InlineHtml(h) => self.html_block(&h, false, range.clone()),
+            Event::SoftBreak => {
+                if !self.open {
+                    self.start_para(0, false);
+                }
+                self.mapped(" ", self.flags(), self.link, None, range);
+            }
+            Event::HardBreak => {
+                if !self.open {
+                    self.start_para(0, false);
+                }
+                self.mapped("\u{2028}", self.flags(), self.link, None, range);
+            }
             Event::Rule => {
                 let id = self.id();
                 self.blocks.push(Block::Rule(id));
                 self.start_para(0, false);
-                self.raw("\u{00a0}\n", 0, None, None);
+                let text = "\u{00a0}\n";
+                self.hole(range.start);
+                self.add_span(self.len16, utf16_len(text), range.start, range.len(), false);
+                self.raw(text, 0, None, None);
+                self.covered = self.covered.max(range.end);
                 self.blocks.pop();
             }
             Event::TaskListMarker(done) => {
                 let mark = if done { "☑" } else { "☐" };
                 // Liste aérée : la puce est déjà écrite, la case suit.
                 if self.open {
-                    self.inline(&format!("{mark} "), 0);
+                    let text = format!("{mark} ");
+                    self.hole(range.start);
+                    self.add_span(self.len16, utf16_len(&text), range.start, range.len(), false);
+                    self.raw(&text, 0, None, None);
+                    self.covered = self.covered.max(range.end);
                 } else {
                     self.marker = Some(mark.into());
                 }
             }
-            Event::FootnoteReference(name) => self.inline(&format!("[{name}]"), SUPER | DIM),
+            Event::FootnoteReference(name) => {
+                let text = format!("[{name}]");
+                if !self.open {
+                    self.start_para(0, false);
+                }
+                self.hole(range.start);
+                self.add_span(self.len16, utf16_len(&text), range.start, range.len(), false);
+                self.raw(&text, SUPER | DIM, None, None);
+                self.covered = self.covered.max(range.end);
+            }
         }
     }
 
@@ -351,23 +606,36 @@ impl Builder {
                 self.dim += 1;
             }
             Tag::CodeBlock(kind) => {
+                self.fence_at = self.src.start;
                 self.start_code();
                 if let CodeBlockKind::Fenced(lang) = kind {
                     let lang = lang.split([' ', ',']).next().unwrap_or("");
                     if !lang.is_empty() {
-                        self.raw(&format!("{lang}\n"), CODE | DIM, None, None);
-                        // Le code commence à la ligne qui suit la clôture.
-                        self.code = Some((lang.to_owned(), String::new(), self.line + 1));
+                        let text = format!("{lang}\n");
+                        // Complétée au premier morceau de code : elle couvre ```lang\n.
+                        self.hole(self.fence_at);
+                        self.add_span(self.len16, utf16_len(&text), self.fence_at, 0, false);
+                        self.patch = Some(self.doc.spans.len() - 1);
+                        self.raw(&text, CODE | DIM, None, None);
+                        self.code = Some(CodeBuf {
+                            lang: lang.to_owned(),
+                            text: String::new(),
+                            line: self.line + 1,
+                            src_start: self.src.end,
+                            src_end: self.src.end,
+                        });
                     }
                 }
             }
             Tag::MetadataBlock(_) => {
+                self.fence_at = self.src.start;
                 self.start_code();
                 self.in_meta = true;
             }
             Tag::HtmlBlock => {
                 self.end_para();
                 self.html = Some(String::new());
+                self.html_at = self.src.clone();
                 self.html_line = self.line;
             }
             Tag::List(start) => {
@@ -377,6 +645,7 @@ impl Builder {
             }
             Tag::Item => {
                 self.end_para();
+                self.item_at = Some(self.src.start);
                 let depth = self.lists.len();
                 self.marker = Some(match self.lists.last_mut() {
                     Some(List { next: Some(n), .. }) => {
@@ -419,16 +688,21 @@ impl Builder {
             Tag::Strong => self.bold += 1,
             Tag::Strikethrough => self.strike += 1,
             Tag::Link { dest_url, .. } => self.link = Some(self.link_id(&dest_url)),
-            Tag::Image { dest_url, .. } => self.image = Some((dest_url.into_string(), String::new())),
+            Tag::Image { dest_url, .. } => {
+                self.image = Some((dest_url.into_string(), String::new(), self.src.clone()))
+            }
             Tag::FootnoteDefinition(name) => {
                 self.start_para(0, false);
-                self.raw(&format!("[{name}] "), DIM, None, None);
+                let text = format!("[{name}] ");
+                self.add_span(self.len16, utf16_len(&text), self.covered, 0, false);
+                self.raw(&text, DIM, None, None);
             }
             _ => {}
         }
     }
 
     fn end(&mut self, tag: TagEnd) {
+        self.closing = Some(self.src.end);
         match tag {
             TagEnd::Paragraph => {
                 // Un paragraphe explicite dans une liste la rend « aérée ».
@@ -458,7 +732,8 @@ impl Builder {
             TagEnd::HtmlBlock => {
                 if let Some(html) = self.html.take() {
                     self.line = self.html_line;
-                    self.html(&html, true);
+                    let range = std::mem::replace(&mut self.html_at, 0..0);
+                    self.html_block(&html, true, range);
                 }
             }
             TagEnd::MetadataBlock(_) => {
@@ -482,6 +757,7 @@ impl Builder {
             }
             TagEnd::TableRow => self.row += 1,
             TagEnd::TableCell => {
+                self.add_span(self.len16, 1, self.covered, 0, false);
                 self.raw("\n", self.flags(), None, None);
                 self.blocks.pop();
                 self.col += 1;
@@ -491,29 +767,44 @@ impl Builder {
             TagEnd::Strikethrough => self.strike -= 1,
             TagEnd::Link => self.link = None,
             TagEnd::Image => {
-                if let Some((url, alt)) = self.image.take() {
-                    self.image_run(url, &alt);
+                if let Some((url, alt, range)) = self.image.take() {
+                    self.image_run(url, &alt, range);
                 }
             }
             _ => {}
         }
+        let end = self.src.end;
+        self.closing = None;
+        // Ce que l'événement couvre et que le texte n'a pas pris (``` fermant, `**`).
+        if end > self.covered && end <= self.source.len() {
+            self.hole(end);
+        }
     }
 
-    fn image_run(&mut self, url: String, alt: &str) {
+    fn image_run(&mut self, url: String, alt: &str, range: Range<usize>) {
         if !self.open {
             self.start_para(0, false);
         }
+        self.hole(range.start);
         // Les images distantes ne sont jamais téléchargées : on affiche un lien.
-        if url.contains("://") && !url.starts_with("file://") || url.starts_with("data:") {
+        let emitted = if url.contains("://") && !url.starts_with("file://") || url.starts_with("data:") {
             let link = self.link.or_else(|| Some(self.link_id(&url)));
             let label = if alt.is_empty() { "image" } else { alt };
             let flags = self.flags();
-            self.raw(&format!("🖼 {label}"), flags, link, None);
+            let text = format!("🖼 {label}");
+            self.raw(&text, flags, link, None);
+            text
         } else {
             let id = self.doc.images.len() as u32;
             self.doc.images.push(url);
             self.raw("\u{fffc}", 0, self.link, Some(id));
-        }
+            "\u{fffc}".to_owned()
+        };
+        // Le caractère est déjà écrit : la plage commence avant lui.
+        let out_len = utf16_len(&emitted);
+        let out = self.len16 - out_len;
+        self.add_span(out, out_len, range.start, range.end.saturating_sub(range.start), false);
+        self.covered = self.covered.max(range.end);
     }
 }
 
@@ -608,13 +899,74 @@ pub fn raw(source: &str, rendered: &Document) -> Document {
     doc
 }
 
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// `&amp;` et voisins, tels que pulldown-cmark peut les laisser dans la source
+/// tout en rendant le caractère.
+fn html_entity(s: &str) -> Option<(usize, &'static str)> {
+    const NAMED: &[(&str, &str)] = &[
+        ("&amp;", "&"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&nbsp;", " "),
+    ];
+    for (entity, produced) in NAMED {
+        if s.starts_with(entity) {
+            return Some((entity.len(), produced));
+        }
+    }
+    None
+}
+
 pub fn render(markdown: &str) -> Document {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
-    let mut b = Builder::default();
+    let mut b = Builder {
+        source: markdown,
+        doc: Document::default(),
+        para_ids: HashMap::new(),
+        len16: 0,
+        open: false,
+        para: Para::default(),
+        blocks: Vec::new(),
+        lists: Vec::new(),
+        marker: None,
+        item_at: None,
+        marker_limit: None,
+        patch: None,
+        covered: 0,
+        closing: None,
+        src: 0..0,
+        bold: 0,
+        italic: 0,
+        strike: 0,
+        dim: 0,
+        link: None,
+        next_block: 0,
+        heading: None,
+        slugs: HashMap::new(),
+        aligns: Vec::new(),
+        table: 0,
+        row: 0,
+        col: 0,
+        in_head: false,
+        in_code: false,
+        in_meta: false,
+        html: None,
+        html_at: 0..0,
+        html_line: 0,
+        code: None,
+        fence_at: 0,
+        token: Token::Plain,
+        line: 0,
+        image: None,
+    };
     b.doc.text.reserve(markdown.len());
 
     // Une liste est « aérée » si ses éléments contiennent des paragraphes explicites :
@@ -625,6 +977,7 @@ pub fn render(markdown: &str) -> Document {
         if !matches!(event, Event::End(_)) {
             b.line = newlines.partition_point(|&i| i < range.start) as u32 + 1;
         }
+        b.src = range;
         let item = matches!(event, Event::Start(Tag::Item));
         b.event(event);
         if item && matches!(events.peek(), Some((Event::Start(Tag::Paragraph), _)))
@@ -633,7 +986,9 @@ pub fn render(markdown: &str) -> Document {
             }
             // La puce est portée par le paragraphe qui arrive.
     }
+    b.closing = None;
     b.end_para();
+    b.hole(markdown.len());
     b.doc
 }
 
@@ -749,10 +1104,61 @@ mod tests {
         check(&super::raw("", &render("")));
     }
 
+    fn assert_map(source: &str, doc: &Document) {
+        let mut out = 0usize;
+        let mut src = 0usize;
+        for (i, span) in doc.spans.iter().enumerate() {
+            assert_eq!(span.out, out, "sortie {i} de {source:?}");
+            assert_eq!(span.src, src, "source {i} de {source:?}");
+            if span.direct {
+                let slice = &source[span.src..span.src + span.src_len];
+                assert_eq!(slice.encode_utf16().count(), span.out_len, "{source:?}");
+                let shown = String::from_utf16(
+                    &doc.text.encode_utf16().skip(span.out).take(span.out_len).collect::<Vec<_>>(),
+                )
+                .unwrap();
+                assert_eq!(shown, slice, "{source:?}");
+            }
+            out += span.out_len;
+            src += span.src_len;
+        }
+        assert_eq!(out, doc.text.encode_utf16().count(), "texte couvert {source:?}");
+        assert_eq!(src, source.len(), "source couverte {source:?}");
+    }
+
+    #[test]
+    fn source_map_covers_the_document() {
+        let samples = [
+            "",
+            "Hello\n\nWorld\n",
+            "Hello",
+            "# Title\n\ntext\n",
+            "a **bold** and *i*.\n",
+            "- a\n- b\n",
+            "- [x] fait\n- [ ] non\n",
+            "- [x] a\n\n- [ ] b\n\n",
+            "```rust\nfn x() {}\n```\n",
+            "```\nlet y;\n```\n",
+            "para\n\n---\n\n[l](u) ![i](p.png)\n",
+            "un\ndeux\n",
+            "|a|b|\n|-|-|\n|1|2|\n",
+            "mot `code` fin\n",
+            "a \\* b\n",
+            "# Été 🚀\n\nUn **gras** et `code`.\n\n- a\n- b\n  1. c\n\n> cite\n\n```rs\nfn x() {}\n```\n\n---\n",
+        ];
+        for source in samples {
+            let doc = render(source);
+            check(&doc);
+            assert_map(source, &doc);
+        }
+    }
+
     #[test]
     fn malformed_input_does_not_panic() {
         for s in ["", "- ", "- [ ]", "|a|\n|-|", "```", "> - > ```\n", "<!--", "![](", "[^1]\n\n[^1]: x"] {
-            check(&render(s));
+            let doc = render(s);
+            check(&doc);
+            assert_map(s, &doc);
         }
     }
 }

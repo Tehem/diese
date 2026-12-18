@@ -1,4 +1,4 @@
-//! Dièse : lecteur Markdown natif pour macOS (AppKit, sans webview).
+//! Dièse : lecteur et éditeur Markdown natif pour macOS (AppKit, sans webview).
 
 mod app;
 mod minimap;

@@ -13,7 +13,7 @@ pub const WIDTH: f64 = 220.0;
 const INDENT: f64 = 12.0;
 
 pub struct Ivars {
-    text: Retained<NSTextView>,
+    text: RefCell<Retained<NSTextView>>,
     view: Retained<NSScrollView>,
     table: Retained<NSTableView>,
     headings: RefCell<Vec<Heading>>,
@@ -89,7 +89,7 @@ impl Toc {
         view.setDocumentView(Some(&table));
 
         let this = Self::alloc(mtm).set_ivars(Ivars {
-            text,
+            text: RefCell::new(text),
             view,
             table,
             headings: RefCell::default(),
@@ -146,7 +146,8 @@ impl Toc {
         let Some(pos) = self.ivars().headings.borrow().get(row).map(|h| h.pos) else { return };
         // Épinglé avant de défiler : le défilement ne doit pas changer la ligne.
         self.ivars().syncing.set(true);
-        let y = scroll::reveal(&self.ivars().text, pos, Place::Top);
+        let text = self.ivars().text.borrow().clone();
+        let y = scroll::reveal(&text, pos, Place::Top);
         self.ivars().syncing.set(false);
         self.ivars().pinned.set(Some((row, y)));
         self.select(Some(row));
@@ -154,6 +155,11 @@ impl Toc {
 
     pub fn view(&self) -> &NSScrollView {
         &self.ivars().view
+    }
+
+    /// Le sommaire suit le rendu, ou la source en mode brut.
+    pub fn set_text(&self, text: Retained<NSTextView>) {
+        *self.ivars().text.borrow_mut() = text;
     }
 
     pub fn is_empty(&self) -> bool {
