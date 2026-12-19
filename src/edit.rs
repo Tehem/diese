@@ -258,6 +258,26 @@ pub fn source_byte(source: &str, spans: &[Span], pos: usize) -> usize {
     insertion_byte(source, spans, pos)
 }
 
+/// Plage de la source couverte par une sélection du rendu. La fin s'arrête au
+/// bout du texte choisi, sans avaler les marques fermantes (`**`, `](…)`).
+pub fn selection_bytes(source: &str, spans: &[Span], start: usize, end: usize) -> (usize, usize) {
+    let lo = insertion_byte(source, spans, start);
+    if end <= start {
+        return (lo, lo);
+    }
+    let hi = spans
+        .iter()
+        .rfind(|s| s.kind == Kind::Text && s.out_len > 0 && s.out < end)
+        .map_or(lo, |s| {
+            if s.direct && end < s.out + s.out_len {
+                s.src + byte_of(source, s, end - s.out)
+            } else {
+                s.src + s.src_len
+            }
+        });
+    (lo, hi.max(lo))
+}
+
 /// Curseur du rendu correspondant à un octet de la source, après re-rendu.
 pub fn caret_utf16(source: &str, spans: &[Span], src_byte: usize) -> usize {
     let src_byte = src_byte.min(source.len());
@@ -408,6 +428,17 @@ mod tests {
 
     fn doc(source: &str) -> (String, Document) {
         (source.to_owned(), render::render(source))
+    }
+
+    #[test]
+    fn a_rendered_selection_stops_before_closing_markers() {
+        let (source, d) = doc("un **mot** et [site](u)\n");
+        for word in ["mot", "site"] {
+            // Texte ASCII : octets et unités UTF-16 coïncident.
+            let at = d.text.find(word).unwrap();
+            let (lo, hi) = selection_bytes(&source, &d.spans, at, at + word.len());
+            assert_eq!(&source[lo..hi], word);
+        }
     }
 
     fn type_at(source: &str, needle: &str, repl: &str) -> String {

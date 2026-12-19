@@ -50,6 +50,7 @@ sans ouvrir d'application. Le panneau d'aperçu du Finder en profite aussi.
 | 🔁 **Rechargement** | Le document se met à jour dès que le fichier change sur le disque |
 | 🔖 **Reprise de lecture** | Un fichier rouvert revient là où vous l'aviez laissé |
 | ✍️ **Édition** | Rendu, brut, ou les deux à la fois. La frappe dans le rendu réécrit la source |
+| ✒️ **Mise en forme** | ⌘B, ⌘I et ⌘K sur la sélection ou le mot sous le curseur, dans le rendu comme dans la source |
 | 🛟 **Brouillon de secours** | Après un plantage ou un arrêt forcé, Dièse propose de restaurer ce qui n'était pas enregistré |
 | 🔤 **Trois modes** | « Rendu / Scindé / Brut » dans la barre de titre, au même passage du fichier |
 | 📊 **Barre d'état** | Ligne, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom |
@@ -86,6 +87,8 @@ Ouvrez Dièse une première fois : c'est ce qui enregistre l'extension Coup d'œ
 | Ouvrir | ⌘O |
 | Enregistrer, enregistrer sous | ⌘S, ⇧⌘S |
 | Annuler, rétablir | ⌘Z, ⇧⌘Z |
+| Gras, italique (bascule) | ⌘B, ⌘I |
+| Lien : ajouter ou retirer | ⌘K |
 | Recharger | ⌘R |
 | Rechercher, suivant, précédent | ⌘F, ⌘G, ⇧⌘G |
 | Agrandir, réduire, taille réelle | ⌘+, ⌘-, ⌘0 |
@@ -166,6 +169,7 @@ cargo clippy --all-targets
 |---|---|
 | `src/render.rs` | Markdown → texte, styles et correspondance avec la source |
 | `src/edit.rs` | Traduction d'une frappe du rendu vers la source |
+| `src/format.rs` | Gras, italique et liens |
 | `src/style.rs` | Plages de style → `NSAttributedString` |
 | `src/highlight.rs` | Coloration syntaxique (maison, sans dépendance) |
 | `src/source.rs` | Encodage et fins de ligne |
