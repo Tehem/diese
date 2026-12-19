@@ -50,6 +50,7 @@ sans ouvrir d'application. Le panneau d'aperçu du Finder en profite aussi.
 | 🔁 **Rechargement** | Le document se met à jour dès que le fichier change sur le disque |
 | 🔖 **Reprise de lecture** | Un fichier rouvert revient là où vous l'aviez laissé |
 | ✍️ **Édition** | Rendu, brut, ou les deux à la fois. La frappe dans le rendu réécrit la source |
+| 🛟 **Brouillon de secours** | Après un plantage ou un arrêt forcé, Dièse propose de restaurer ce qui n'était pas enregistré |
 | 🔤 **Trois modes** | « Rendu / Scindé / Brut » dans la barre de titre, au même passage du fichier |
 | 📊 **Barre d'état** | Ligne, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom |
 | 🔗 **Liens** | Ancres internes et liens vers d'autres fichiers Markdown |
@@ -127,8 +128,14 @@ DIESE_TIMING=1 dist/*.app/Contents/MacOS/diese demo.md
 - La reprise de lecture retient, sur votre Mac seulement, le chemin et la ligne des 200 derniers
   fichiers quittés en cours de lecture. « Effacer le menu » des fichiers récents l'efface aussi.
 
+Les modifications non enregistrées sont recopiées, en clair et lisibles par vous seul, dans
+`~/Library/Application Support/net.tehem.diese/Brouillons` ; la copie est supprimée dès que le
+document est enregistré ou abandonné.
+
 ## Limites connues
 
+- Le brouillon de secours est écrit toutes les deux secondes au plus : les toutes dernières
+  frappes avant un plantage peuvent manquer.
 - Les **images locales** n'apparaissent pas dans Coup d'œil (le bac à sable ne donne accès
   qu'au fichier prévisualisé). Elles s'affichent dans l'application.
 - Coup d'œil montre les **400 premiers Ko** d'un très gros fichier.
@@ -165,6 +172,7 @@ cargo clippy --all-targets
 | `src/outline.rs`, `src/minimap.rs` | Silhouette du document et vue minimap |
 | `src/toc.rs`, `src/scroll.rs` | Sommaire et défilement |
 | `src/positions.rs` | Reprise de lecture |
+| `src/drafts.rs` | Brouillons de secours |
 | `src/app.rs` | Fenêtres, menus, édition, liens, rechargement |
 | `src/bin/quicklook.rs` | Extension Coup d'œil |
 | `src/lib.rs` | Le rendu, partagé entre l'application et l'extension |
