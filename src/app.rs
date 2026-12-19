@@ -11,7 +11,7 @@ use crate::scroll::{self, Place};
 use crate::toc::{self, Toc};
 use diese::render::{self, Document, Span};
 use diese::format::{self, Emphasis, Formatted};
-use diese::{edit, outline, percent_decode, source, style, table};
+use diese::{edit, html, outline, percent_decode, source, style, table};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -1066,6 +1066,37 @@ define_class!(
             }
         }
 
+        #[unsafe(method(copyHtml:))]
+        fn copy_html(&self, _s: Option<&AnyObject>) {
+            let Some(doc) = self.key_doc() else { return };
+            let html = {
+                let source = doc.source.borrow();
+                let selection = if doc.focus_is_source() {
+                    let sel = NSText::selectedRange(&doc.source_view);
+                    (sel.length > 0).then(|| {
+                        let end = edit::utf16_to_byte(&source, sel.location + sel.length);
+                        edit::utf16_to_byte(&source, sel.location)..end
+                    })
+                } else {
+                    let sel = NSText::selectedRange(&doc.preview);
+                    (sel.length > 0).then(|| {
+                        let end = sel.location + sel.length;
+                        let (lo, hi) = edit::selection_bytes(&source, &doc.spans.borrow(), sel.location, end);
+                        // Une puce ou une image seule ne couvre aucun texte : viser son bloc.
+                        lo..hi.max(lo + 1)
+                    })
+                };
+                html::convert(&source, selection)
+            };
+            let board = NSPasteboard::generalPasteboard();
+            board.clearContents();
+            // Une messagerie prend la version mise en forme (sans `charset`, les accents
+            // se perdent), un champ de texte le code HTML.
+            let rich = format!("<meta charset=\"utf-8\">{html}");
+            board.setString_forType(&NSString::from_str(&rich), unsafe { NSPasteboardTypeHTML });
+            board.setString_forType(&NSString::from_str(&html), unsafe { NSPasteboardTypeString });
+        }
+
         #[unsafe(method(editLink:))]
         fn edit_link(&self, _s: Option<&AnyObject>) {
             let Some(doc) = self.key_doc() else { return };
@@ -1230,7 +1261,7 @@ define_class!(
                 item.setState(if item.tag() == mode { NSControlStateValueOn } else { NSControlStateValueOff });
                 return doc.is_some().into();
             }
-            let format = [sel!(toggleBold:), sel!(toggleItalic:), sel!(editLink:), sel!(alignTable:)];
+            let format = [sel!(toggleBold:), sel!(toggleItalic:), sel!(editLink:), sel!(alignTable:), sel!(copyHtml:)];
             if format.map(Some).contains(&action) {
                 return doc.is_some().into();
             }
@@ -2011,6 +2042,7 @@ impl Delegate {
             sel!(toggleItalic:),
             sel!(editLink:),
             sel!(alignTable:),
+            sel!(copyHtml:),
             sel!(reload:),
             sel!(zoomIn:),
             sel!(zoomOut:),
@@ -2087,6 +2119,8 @@ impl Delegate {
         separator(&m);
         add(&m, "Couper", sel!(cut:), "x");
         add(&m, "Copier", sel!(copy:), "c");
+        add(&m, "Copier en HTML", sel!(copyHtml:), "c")
+            .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Option);
         add(&m, "Coller", sel!(paste:), "v");
         add(&m, "Tout sélectionner", sel!(selectAll:), "a");
         separator(&m);

@@ -52,6 +52,7 @@ sans ouvrir d'application. Le panneau d'aperçu du Finder en profite aussi.
 | ✍️ **Édition** | Rendu, brut, ou les deux à la fois. La frappe dans le rendu réécrit la source |
 | ✒️ **Mise en forme** | ⌘B, ⌘I et ⌘K sur la sélection ou le mot sous le curseur, dans le rendu comme dans la source |
 | 🧮 **Tableaux alignés** | ⌥⌘T réaligne les `\|` du tableau sous le curseur, en gardant les alignements de colonnes |
+| 📋 **Copier en HTML** | ⌥⌘C copie le document, ou les blocs touchés par la sélection, pour un mail, un wiki ou un CMS |
 | ☑️ **Cases à cocher** | Un clic dans le rendu coche ou décoche, et ⌘Z annule |
 | 🛟 **Brouillon de secours** | Après un plantage ou un arrêt forcé, Dièse propose de restaurer ce qui n'était pas enregistré |
 | 🔤 **Trois modes** | « Rendu / Scindé / Brut » dans la barre de titre, au même passage du fichier |
@@ -92,6 +93,7 @@ Ouvrez Dièse une première fois : c'est ce qui enregistre l'extension Coup d'œ
 | Gras, italique (bascule) | ⌘B, ⌘I |
 | Lien : ajouter ou retirer | ⌘K |
 | Aligner le tableau | ⌥⌘T |
+| Copier en HTML | ⌥⌘C |
 | Recharger | ⌘R |
 | Rechercher, suivant, précédent | ⌘F, ⌘G, ⇧⌘G |
 | Agrandir, réduire, taille réelle | ⌘+, ⌘-, ⌘0 |
@@ -148,6 +150,8 @@ document est enregistré ou abandonné.
 - Un gros document **rempli de tableaux** finit sa mise en page en quelques secondes
   et consomme nettement plus de mémoire.
 - Coup d'œil reste **en lecture seule**.
+- Le HTML copié garde les chemins des **images locales** tels quels : elles ne suivent pas
+  quand on le colle ailleurs.
 - Dans le rendu, modifier une puce, une image ou un filet remplace tout le bloc.
   Les substitutions automatiques (guillemets, tirets) sont désactivées.
 - Un fichier dont les fins de ligne sont mélangées est réenregistré en LF.
@@ -174,6 +178,7 @@ cargo clippy --all-targets
 | `src/edit.rs` | Traduction d'une frappe du rendu vers la source |
 | `src/format.rs` | Gras, italique et liens |
 | `src/table.rs` | Alignement des tableaux dans la source |
+| `src/html.rs` | Conversion en HTML pour la copie |
 | `src/style.rs` | Plages de style → `NSAttributedString` |
 | `src/highlight.rs` | Coloration syntaxique (maison, sans dépendance) |
 | `src/source.rs` | Encodage et fins de ligne |

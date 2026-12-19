@@ -3,6 +3,7 @@
 pub mod edit;
 pub mod format;
 pub mod highlight;
+pub mod html;
 pub mod outline;
 pub mod render;
 pub mod source;
