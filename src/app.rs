@@ -666,6 +666,24 @@ define_class!(
     struct TextView;
 
     impl TextView {
+        /// Un clic simple sur une case à cocher la bascule au lieu de placer le curseur.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let modified = event.modifierFlags().intersects(
+                NSEventModifierFlags::Shift | NSEventModifierFlags::Control | NSEventModifierFlags::Command,
+            );
+            if !modified
+                && let Some(index) = self.glyph_under(event)
+                && let Some(delegate) = self.delegate()
+            {
+                let toggled: bool = unsafe { msg_send![&*delegate, toggleTaskIn: self, at: index] };
+                if toggled {
+                    return;
+                }
+            }
+            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+        }
+
         #[unsafe(method(setFrameSize:))]
         fn set_frame_size(&self, size: NSSize) {
             let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
@@ -716,6 +734,29 @@ define_class!(
         fn conclude_drag(&self, _info: Option<&AnyObject>) {}
     }
 );
+
+impl TextView {
+    /// Index du caractère dessiné sous le pointeur. L'index d'insertion ne suffit
+    /// pas : il désigne aussi le voisin quand le clic tombe dans la marge.
+    fn glyph_under(&self, event: &NSEvent) -> Option<usize> {
+        let layout = unsafe { self.layoutManager() }?;
+        let container = unsafe { self.textContainer() }?;
+        let view = self.convertPoint_fromView(event.locationInWindow(), None);
+        let origin = self.textContainerOrigin();
+        let point = NSPoint::new(view.x - origin.x, view.y - origin.y);
+        if layout.numberOfGlyphs() == 0 {
+            return None;
+        }
+        let glyph = layout.glyphIndexForPoint_inTextContainer(point, &container);
+        let rect = layout.boundingRectForGlyphRange_inTextContainer(NSRange::new(glyph, 1), &container);
+        // Quelques points de tolérance : la case est petite.
+        let inside = point.x >= rect.origin.x - 3.0
+            && point.x <= rect.origin.x + rect.size.width + 3.0
+            && point.y >= rect.origin.y
+            && point.y <= rect.origin.y + rect.size.height;
+        inside.then(|| layout.characterIndexForGlyphAtIndex(glyph))
+    }
+}
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -886,6 +927,25 @@ define_class!(
             doc.present(self.ivars().scale.get(), Caret::Source(applied.caret, applied.caret));
             doc.touch();
             false
+        }
+
+        #[unsafe(method(toggleTaskIn:at:))]
+        fn toggle_task(&self, view: &NSTextView, index: usize) -> bool {
+            let Some(doc) = self.doc_for_view(view) else { return false.into() };
+            if same(&doc.source_view, view) {
+                return false.into();
+            }
+            let Some(toggled) = edit::toggle_task(&doc.source.borrow(), &doc.spans.borrow(), index) else {
+                return false.into();
+            };
+            if self.commit_source(&doc, &toggled) {
+                *doc.source.borrow_mut() = toggled;
+                // La case garde sa largeur : sélection et défilement restent en place.
+                doc.present(self.ivars().scale.get(), Caret::Keep);
+                doc.touch();
+                doc.refresh();
+            }
+            true
         }
 
         #[unsafe(method(textView:clickedOnLink:atIndex:))]
