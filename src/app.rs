@@ -4,6 +4,7 @@
 //! y est refusée, traduite vers la source, puis le rendu est recalculé. La vue
 //! source porte la pile d'annulation, commune aux trois modes.
 
+use crate::drafts::{self, Draft};
 use crate::minimap::{self, Minimap};
 use crate::positions;
 use crate::scroll::{self, Place};
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime};
 
+const BUNDLE_ID: &str = "net.tehem.diese";
 const SCALE_KEY: &str = "scale";
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const COLUMN: f64 = 780.0;
@@ -28,6 +30,8 @@ const MINIMAP_KEY: &str = "hideMinimap";
 const STATUS_KEY: &str = "hideStatusBar";
 const OUTLINE_KEY: &str = "hideOutline";
 const STATUS_HEIGHT: f64 = 24.0;
+/// Délai minimal entre deux écritures d'un brouillon de secours.
+const DRAFT_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -86,6 +90,8 @@ struct Doc {
     laying_out: Cell<bool>,
     /// Le fichier a changé sur le disque pendant que le document était modifié.
     disk: Cell<bool>,
+    /// Brouillon de secours en cours : fichier, texte écrit et moment.
+    draft: RefCell<Option<(PathBuf, String, Instant)>>,
 }
 
 /// Données de la barre d'état, calculées à chaque rendu.
@@ -211,6 +217,41 @@ impl Doc {
         *self.source.borrow() != *self.saved.borrow()
     }
 
+    /// Recopie les modifications non enregistrées, sans le faire à chaque frappe.
+    fn keep_draft(&self) {
+        if !self.dirty() {
+            self.drop_draft();
+            return;
+        }
+        let text = self.source.borrow();
+        let file = match self.draft.borrow().as_ref() {
+            Some((_, written, at)) if *written == *text || at.elapsed() < DRAFT_EVERY => return,
+            Some((file, ..)) => file.clone(),
+            None => match drafts::directory() {
+                Some(dir) => drafts::new_file(&dir),
+                None => return,
+            },
+        };
+        let draft = Draft {
+            path: self.path.borrow().clone(),
+            base: self.stamp.get(),
+            encoding: self.encoding.borrow().clone(),
+            ending: self.ending.borrow().clone(),
+            text: text.clone(),
+        };
+        // Un échec sera retenté au prochain passage.
+        if drafts::write(&file, &draft).is_ok() {
+            *self.draft.borrow_mut() = Some((file, draft.text, Instant::now()));
+        }
+    }
+
+    /// Les modifications sont enregistrées ou abandonnées : plus rien à sauver.
+    fn drop_draft(&self) {
+        if let Some((file, ..)) = self.draft.borrow_mut().take() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
     fn touch(&self) {
         self.window.setDocumentEdited(self.dirty());
     }
@@ -259,6 +300,7 @@ impl Doc {
         *self.ending.borrow_mut() = decoded.line_ending.to_owned();
         self.disk.set(false);
         self.stamp.set(stamp(&path));
+        self.drop_draft();
         self.updating.set(true);
         self.source_view.setString(&NSString::from_str(&text));
         self.apply_source_font(scale);
@@ -293,6 +335,7 @@ impl Doc {
         self.disk.set(false);
         self.stamp.set(stamp(&path));
         self.window.setDocumentEdited(false);
+        self.drop_draft();
         Ok(())
     }
 
@@ -704,6 +747,7 @@ define_class!(
                     self.open(path);
                 }
             }
+            self.recover();
             if self.ivars().docs.borrow().is_empty() {
                 self.choose_file();
             }
@@ -742,6 +786,7 @@ define_class!(
         fn will_terminate(&self, _n: &NSNotification) {
             for doc in self.ivars().docs.borrow().clone() {
                 doc.remember();
+                doc.drop_draft();
             }
         }
 
@@ -775,6 +820,7 @@ define_class!(
             let doc = self.ivars().docs.borrow().iter().find(|d| is_closed(d)).cloned();
             if let Some(doc) = doc {
                 doc.remember();
+                doc.drop_draft();
             }
             self.ivars().docs.borrow_mut().retain(|d| !is_closed(d));
         }
@@ -1093,6 +1139,7 @@ define_class!(
         fn poll(&self, _t: &NSTimer) {
             let scale = self.ivars().scale.get();
             for doc in self.ivars().docs.borrow().clone() {
+                doc.keep_draft();
                 let Some(path) = doc.path.borrow().clone() else { continue };
                 let now = stamp(&path);
                 if now.is_some() && now != doc.stamp.get() {
@@ -1113,6 +1160,85 @@ impl Delegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State::default());
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Propose les brouillons laissés par une session interrompue.
+    fn recover(&self) {
+        let Some(dir) = drafts::directory() else { return };
+        for (file, draft) in drafts::list(&dir) {
+            // Une autre instance ouverte s'occupe encore du sien.
+            let alive = drafts::owner(&file)
+                .and_then(|pid| i32::try_from(pid).ok())
+                .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
+                .is_some_and(|app| app.bundleIdentifier().is_some_and(|id| id.to_string() == BUNDLE_ID));
+            if alive {
+                continue;
+            }
+            let name = draft
+                .path
+                .as_ref()
+                .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "Sans titre".into());
+            let alert = NSAlert::new(self.mtm());
+            alert.setMessageText(&NSString::from_str(&format!("Restaurer « {name} » ?")));
+            alert.setInformativeText(ns_string!(
+                "Dièse s'est arrêtée avant que vos modifications soient enregistrées."
+            ));
+            alert.addButtonWithTitle(ns_string!("Restaurer"));
+            alert.addButtonWithTitle(ns_string!("Supprimer"));
+            let later = alert.addButtonWithTitle(ns_string!("Plus tard"));
+            later.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            let response = alert.runModal();
+            if response == NSAlertFirstButtonReturn {
+                self.restore(&file, draft);
+            } else if response == NSAlertSecondButtonReturn {
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+    }
+
+    /// Rouvre le document et y remet le texte du brouillon, comme une édition
+    /// non enregistrée : Annuler revient au fichier du disque.
+    fn restore(&self, file: &Path, draft: Draft) {
+        let scale = self.ivars().scale.get();
+        let doc = match draft.path.as_deref() {
+            Some(path) if path.exists() => {
+                self.open(path);
+                let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                let found = self.ivars().docs.borrow().iter().find(|d| d.path.borrow().as_ref() == Some(&path)).cloned();
+                // Illisible pour l'instant : le brouillon reste pour plus tard.
+                let Some(doc) = found else { return };
+                if draft.text == *doc.source.borrow() {
+                    let _ = std::fs::remove_file(file);
+                    return;
+                }
+                // Modifié depuis : enregistrer demandera confirmation.
+                doc.disk.set(draft.base != doc.stamp.get());
+                doc
+            }
+            // Jamais enregistré, ou fichier disparu depuis.
+            _ => {
+                let doc = self.make_window(draft.path.clone());
+                *doc.encoding.borrow_mut() = draft.encoding.clone();
+                *doc.ending.borrow_mut() = draft.ending.clone();
+                doc.present(scale, Caret::Keep);
+                self.ivars().docs.borrow_mut().push(doc.clone());
+                doc.window.makeKeyAndOrderFront(None);
+                doc.window.makeFirstResponder(Some(&doc.preview));
+                doc
+            }
+        };
+        if !self.commit_source(&doc, &draft.text) {
+            return;
+        }
+        *doc.source.borrow_mut() = draft.text;
+        doc.present(scale, Caret::Keep);
+        doc.touch();
+        // L'ancien n'est retiré qu'une fois le nouveau écrit.
+        doc.keep_draft();
+        if doc.draft.borrow().is_some() || !doc.dirty() {
+            let _ = std::fs::remove_file(file);
+        }
     }
 
     fn key_doc(&self) -> Option<Rc<Doc>> {
@@ -1531,6 +1657,7 @@ impl Delegate {
             updating: Cell::new(false),
             laying_out: Cell::new(false),
             disk: Cell::new(false),
+            draft: RefCell::default(),
         });
         doc.apply_source_font(self.ivars().scale.get());
         doc.arrange();
