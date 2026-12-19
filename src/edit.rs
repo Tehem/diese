@@ -3,7 +3,7 @@
 //! Le rendu cache la syntaxe (`**`, `#`, puces). Une modification y est
 //! ramenée à une plage d'octets de la source, puis le rendu est recalculé.
 
-use crate::render::Span;
+use crate::render::{Kind, Span};
 
 /// Résultat d'une édition : nouvelle source et curseur, en octets.
 pub struct Applied {
@@ -21,13 +21,25 @@ pub fn apply(source: &str, rendered: &str, spans: &[Span], start: usize, end: us
 }
 
 fn insert(source: &str, spans: &[Span], at: usize, replacement: &str) -> Applied {
+    // Sur la ligne vide après le document : un nouveau bloc, sinon le texte
+    // rejoindrait le dernier paragraphe ou deviendrait une ligne de tableau.
+    let end = spans.iter().map(|s| s.out + s.out_len).max().unwrap_or(0);
+    if at >= end && replacement != "\n" && source.ends_with('\n') && !source.ends_with("\n\n") {
+        let mut out = splice(source, source.len(), source.len(), "\n");
+        out.source.push_str(replacement);
+        out.caret = out.source.len();
+        return out;
+    }
     let byte = insertion_byte(source, spans, at);
     if replacement == "\n" {
         if let Some((lo, hi)) = empty_item(source, byte) {
             return splice(source, lo, hi, "");
         }
         let repl = if in_code(spans, at) {
-            "\n".to_owned()
+            // Reprendre le retrait ou le `>` de la ligne, pour rester dans le bloc.
+            let line = &source[source[..byte].rfind('\n').map_or(0, |i| i + 1)..byte];
+            let prefix: String = line.chars().take_while(|c| matches!(c, ' ' | '\t' | '>')).collect();
+            format!("\n{prefix}")
         } else if let Some(marker) = continuation(source, byte) {
             format!("\n{marker}")
         } else if source[byte..].starts_with('\n') {
@@ -42,6 +54,14 @@ fn insert(source: &str, spans: &[Span], at: usize, replacement: &str) -> Applied
 }
 
 fn replace(source: &str, rendered: &str, spans: &[Span], start: usize, end: usize, replacement: &str) -> Applied {
+    let within = |s: &&Span| s.kind != Kind::Text && start >= s.out && end <= s.out + s.out_len;
+    if let Some(span) = spans.iter().find(within) {
+        if !replacement.is_empty() {
+            return insert(source, spans, start, replacement);
+        }
+        let len = if span.kind == Kind::Marker { span.src_len } else { 0 };
+        return splice(source, span.src, span.src + len, "");
+    }
     let (out_lo, out_hi) = expanded_out(spans, start, end);
     let repl = {
         let mut text = utf16_slice(rendered, out_lo, start);
@@ -158,7 +178,7 @@ fn prefix_src(spans: &[Span], content: &Span) -> Option<usize> {
     start
 }
 
-fn insertion_byte(source: &str, spans: &[Span], pos: usize) -> usize {
+fn insertion_byte(source: &str, spans: &[Span], mut pos: usize) -> usize {
     let mut at = 0usize;
     for span in spans {
         if span.out > pos {
@@ -170,8 +190,14 @@ fn insertion_byte(source: &str, spans: &[Span], pos: usize) -> usize {
         }
         let end = span.out + span.out_len;
         if pos < end {
+            // Devant ou dans une décoration : écrire après elle.
+            if span.kind != Kind::Text && pos >= span.out {
+                pos = end;
+                at = span.src + span.src_len;
+                continue;
+            }
             if pos <= span.out {
-                return span.src;
+                return before_escape(source, span.src);
             }
             if span.direct {
                 return span.src + byte_of(source, span, pos - span.out);
@@ -181,6 +207,14 @@ fn insertion_byte(source: &str, spans: &[Span], pos: usize) -> usize {
         at = span.src + span.src_len;
     }
     at.min(source.len())
+}
+
+/// Le `\\` d'un échappement n'est pas affiché : écrire devant lui, pas après,
+/// sinon il échapperait le texte tapé.
+fn before_escape(source: &str, at: usize) -> usize {
+    let slashes = source[..at].bytes().rev().take_while(|&b| b == b'\\').count();
+    let escaped = source[at..].bytes().next().is_some_and(|b| b.is_ascii_punctuation());
+    if slashes % 2 == 1 && escaped { at - 1 } else { at }
 }
 
 fn byte_of(source: &str, span: &Span, utf16: usize) -> usize {
@@ -450,6 +484,48 @@ mod tests {
         let applied = apply(source, &d.text, &d.spans, nl, nl + 1, "");
         let again = render::render(&applied.source);
         assert_eq!(again.text, "Hello World\n");
+    }
+
+    #[test]
+    fn typing_next_to_a_decoration_keeps_the_syntax() {
+        let insert = |source: &str, at: usize| {
+            let (_, d) = doc(source);
+            apply(source, &d.text, &d.spans, at, at, "x").source
+        };
+        assert_eq!(insert("- un\n", 0), "- xun\n");
+        assert_eq!(insert("- [ ] faire\n", 0), "- [ ] xfaire\n");
+        assert_eq!(insert("```rust\nfn a() {}\n```\n", 0), "```rust\nxfn a() {}\n```\n");
+        assert_eq!(insert("a\n\n---\n\nfin\n", 2), "a\n\n---\n\nxfin\n");
+    }
+
+    #[test]
+    fn deleting_a_decoration_removes_its_syntax_or_nothing() {
+        let erase = |source: &str, at: usize| {
+            let (_, d) = doc(source);
+            apply(source, &d.text, &d.spans, at, at + 1, "").source
+        };
+        // La tabulation après la puce : ce qu'efface Retour arrière en début d'élément.
+        assert_eq!(erase("- un\n", 1), "un\n");
+        let code = "```rust\nfn a() {}\n```\n";
+        assert_eq!(erase(code, 1), code);
+    }
+
+    #[test]
+    fn typing_lands_where_the_caret_is() {
+        assert_eq!(type_at("avant\n\n    x = 1\n    y = 2\n", "= 2", "z"), "avant\n\n    x = 1\n    y z= 2\n");
+        assert_eq!(type_at("- a\n\n  ```\n  let b;\n  ```\n", "b;", "z"), "- a\n\n  ```\n  let zb;\n  ```\n");
+        assert_eq!(type_at("<div>bloc</div>\n", "oc", "z"), "<div>blzoc</div>\n");
+        assert_eq!(type_at("a \\* b\n", "* b", "x"), "a x\\* b\n");
+        assert_eq!(type_at("| a |\n|---|\n| x\\|y |\n", "|y", "z"), "| a |\n|---|\n| xz\\|y |\n");
+    }
+
+    #[test]
+    fn typing_after_the_last_line_starts_a_new_block() {
+        for source in ["Hello\n", "| a |\n|---|\n| 1 |\n"] {
+            let (_, d) = doc(source);
+            let end = d.text.encode_utf16().count();
+            assert_eq!(apply(source, &d.text, &d.spans, end, end, "x").source, format!("{source}\nx"));
+        }
     }
 
     #[test]

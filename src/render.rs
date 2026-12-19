@@ -47,6 +47,16 @@ pub const CODE: u8 = 8;
 pub const DIM: u8 = 16;
 pub const SUPER: u8 = 32;
 
+/// Nature d'une plage, pour l'édition dans le rendu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    /// Puce, case ou filet : y taper écrit après, l'effacer retire la syntaxe.
+    Marker,
+    /// Étiquette calculée (langage, note) : on ne la modifie pas depuis le rendu.
+    Label,
+}
+
 /// Correspondance entre le texte affiché et la source Markdown.
 /// Les positions affichées sont en UTF-16, les positions source en octets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +69,7 @@ pub struct Span {
     pub direct: bool,
     /// À l'intérieur d'un bloc de code : Entrée insère un seul saut de ligne.
     pub code: bool,
+    pub kind: Kind,
 }
 
 /// Plage de texte homogène. Les longueurs sont en unités UTF-16 (celles de `NSString`).
@@ -107,6 +118,9 @@ struct List {
 struct CodeBuf {
     lang: String,
     text: String,
+    /// Morceaux livrés par l'analyseur : (début dans `text`, plage source).
+    /// L'indentation d'un bloc en retrait ou imbriqué tombe entre eux.
+    pieces: Vec<(usize, Range<usize>)>,
     line: u32,
     src_start: usize,
     src_end: usize,
@@ -231,7 +245,15 @@ impl Builder<'_> {
         if out_len == 0 && src_len == 0 {
             return;
         }
-        self.doc.spans.push(Span { out, out_len, src, src_len, direct, code: self.in_code });
+        self.doc.spans.push(Span { out, out_len, src, src_len, direct, code: self.in_code, kind: Kind::Text });
+    }
+
+    /// Texte produit par Dièse, sans équivalent mot pour mot dans la source.
+    fn decoration(&mut self, out_len: usize, src: usize, src_len: usize, kind: Kind) {
+        self.add_span(self.len16, out_len, src, src_len, false);
+        if let Some(span) = self.doc.spans.last_mut() {
+            span.kind = kind;
+        }
     }
 
     /// Complète le marqueur ou la ligne de langage dont la fin vient d'être connue.
@@ -368,7 +390,7 @@ impl Builder<'_> {
             let text = format!("{m}\t");
             let end = self.marker_limit.take().filter(|&e| e >= start);
             let src_len = end.map_or(0, |e| e - start);
-            self.add_span(self.len16, utf16_len(&text), start, src_len, false);
+            self.decoration(utf16_len(&text), start, src_len, Kind::Marker);
             if src_len == 0 {
                 self.patch = Some(self.doc.spans.len() - 1);
             } else {
@@ -431,25 +453,41 @@ impl Builder<'_> {
             return;
         }
         self.hole(buf.src_start);
-        let aligned = self.source.get(buf.src_start..buf.src_end).is_some_and(|s| s == buf.text);
-        if !aligned && !buf.text.is_empty() {
+        let aligned = buf.pieces.iter().enumerate().all(|(i, (at, range))| {
+            let end = buf.pieces.get(i + 1).map_or(buf.text.len(), |p| p.0);
+            self.source.get(range.clone()) == buf.text.get(*at..end)
+        });
+        if !aligned {
             self.add_span(self.len16, utf16_len(&buf.text), buf.src_start, buf.src_end.saturating_sub(buf.src_start), false);
             self.covered = self.covered.max(buf.src_end);
         }
         let mut done = 0;
         for (start, end, token) in highlight::highlight(&buf.lang, &buf.text) {
-            self.code_piece(&buf.text[done..start], Token::Plain, buf.src_start + done, aligned);
-            self.code_piece(&buf.text[start..end], token, buf.src_start + start, aligned);
+            self.code_piece(&buf, done..start, Token::Plain, aligned);
+            self.code_piece(&buf, start..end, token, aligned);
             done = end;
         }
-        self.code_piece(&buf.text[done..], Token::Plain, buf.src_start + done, aligned);
+        self.code_piece(&buf, done..buf.text.len(), Token::Plain, aligned);
     }
 
-    fn code_piece(&mut self, piece: &str, token: Token, src: usize, aligned: bool) {
+    fn code_piece(&mut self, buf: &CodeBuf, part: Range<usize>, token: Token, aligned: bool) {
+        let piece = &buf.text[part.clone()];
         self.token = token;
-        if aligned && !piece.is_empty() {
-            self.add_span(self.len16, utf16_len(piece), src, piece.len(), true);
-            self.covered = src + piece.len();
+        if aligned {
+            for (at, range) in &buf.pieces {
+                let lo = part.start.max(*at);
+                let hi = part.end.min(at + range.len());
+                if lo >= hi {
+                    continue;
+                }
+                let out = self.len16 + utf16_len(&buf.text[part.start..lo]);
+                let src = range.start + (lo - at);
+                if src > self.covered {
+                    self.add_span(out, 0, self.covered, src - self.covered, false);
+                }
+                self.add_span(out, utf16_len(&buf.text[lo..hi]), src, hi - lo, true);
+                self.covered = src + (hi - lo);
+            }
         }
         self.raw(piece, CODE, None, None);
         self.token = Token::Plain;
@@ -488,10 +526,8 @@ impl Builder<'_> {
             self.start_para(0, false);
         }
         let text = text.replace('\n', "\u{2028}");
-        self.hole(range.start);
-        self.add_span(self.len16, utf16_len(&text), range.start, range.end.saturating_sub(range.start), false);
-        self.raw(&text, self.flags(), self.link, None);
-        self.covered = self.covered.max(range.end);
+        let range = range.start..range.end.min(self.source.len());
+        self.mapped(&text, self.flags(), self.link, None, range);
         if block {
             self.end_para();
         }
@@ -512,6 +548,7 @@ impl Builder<'_> {
                     let buf = self.code.get_or_insert_with(|| CodeBuf {
                         lang: lang.to_owned(),
                         text: String::new(),
+                        pieces: Vec::new(),
                         line,
                         src_start: range.start,
                         src_end: range.start,
@@ -520,6 +557,7 @@ impl Builder<'_> {
                     if empty {
                         buf.src_start = range.start;
                     }
+                    buf.pieces.push((buf.text.len(), range.clone()));
                     buf.text.push_str(&t);
                     buf.src_end = range.end;
                     if fresh || empty {
@@ -561,7 +599,7 @@ impl Builder<'_> {
                 self.start_para(0, false);
                 let text = "\u{00a0}\n";
                 self.hole(range.start);
-                self.add_span(self.len16, utf16_len(text), range.start, range.len(), false);
+                self.decoration(utf16_len(text), range.start, range.len(), Kind::Marker);
                 self.raw(text, 0, None, None);
                 self.covered = self.covered.max(range.end);
                 self.blocks.pop();
@@ -572,7 +610,7 @@ impl Builder<'_> {
                 if self.open {
                     let text = format!("{mark} ");
                     self.hole(range.start);
-                    self.add_span(self.len16, utf16_len(&text), range.start, range.len(), false);
+                    self.decoration(utf16_len(&text), range.start, range.len(), Kind::Marker);
                     self.raw(&text, 0, None, None);
                     self.covered = self.covered.max(range.end);
                 } else {
@@ -614,12 +652,13 @@ impl Builder<'_> {
                         let text = format!("{lang}\n");
                         // Complétée au premier morceau de code : elle couvre ```lang\n.
                         self.hole(self.fence_at);
-                        self.add_span(self.len16, utf16_len(&text), self.fence_at, 0, false);
+                        self.decoration(utf16_len(&text), self.fence_at, 0, Kind::Label);
                         self.patch = Some(self.doc.spans.len() - 1);
                         self.raw(&text, CODE | DIM, None, None);
                         self.code = Some(CodeBuf {
                             lang: lang.to_owned(),
                             text: String::new(),
+                            pieces: Vec::new(),
                             line: self.line + 1,
                             src_start: self.src.end,
                             src_end: self.src.end,
@@ -668,6 +707,9 @@ impl Builder<'_> {
             }
             Tag::TableRow => self.col = 0,
             Tag::TableCell => {
+                if self.source[self.src.start..].starts_with(' ') {
+                    self.hole(self.src.start + 1);
+                }
                 self.blocks.push(Block::Cell {
                     table: self.table,
                     row: self.row,
@@ -694,7 +736,14 @@ impl Builder<'_> {
             Tag::FootnoteDefinition(name) => {
                 self.start_para(0, false);
                 let text = format!("[{name}] ");
-                self.add_span(self.len16, utf16_len(&text), self.covered, 0, false);
+                let at = self.src.start;
+                let head = &self.source[at..self.src.end.min(self.source.len())];
+                let len = head.find("]:").map_or(0, |i| {
+                    i + 2 + head[i + 2..].bytes().take_while(|&b| b == b' ').count()
+                });
+                self.hole(at);
+                self.decoration(utf16_len(&text), at, len, Kind::Label);
+                self.covered = self.covered.max(at + len);
                 self.raw(&text, DIM, None, None);
             }
             _ => {}

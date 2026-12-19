@@ -148,12 +148,12 @@ fn read(path: &Path) -> Result<source::Source, String> {
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let file_name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!("{file_name}.diese-{}", std::process::id()));
-    let perms = std::fs::metadata(path).ok().map(|m| m.permissions());
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    if let Some(perms) = perms {
-        let _ = std::fs::set_permissions(&tmp, perms);
-    }
-    std::fs::rename(&tmp, path).map_err(|e| {
+    // Partir d'une copie : elle garde les droits et les attributs étendus
+    // (étiquettes du Finder), qu'un fichier neuf perdrait.
+    let written = if path.exists() { std::fs::copy(path, &tmp).map(drop) } else { Ok(()) }
+        .and_then(|()| std::fs::write(&tmp, bytes))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    written.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })
@@ -559,7 +559,6 @@ impl Doc {
     }
 }
 
-/// Ajuste la largeur du texte à la vue, en conservant la hauteur déjà mise en page.
 /// Vrai pour une molette, un glisser, ou un clic sur la minimap ou l'ascenseur.
 fn user_scroll(doc: &Doc, event: &NSEvent, mtm: MainThreadMarker) -> bool {
     let kind = event.r#type();
@@ -590,6 +589,7 @@ fn user_scroll(doc: &Doc, event: &NSEvent, mtm: MainThreadMarker) -> bool {
     false
 }
 
+/// Ajuste la largeur du texte à la vue, en conservant la hauteur déjà mise en page.
 fn fit_width(text: &NSTextView, scroll: &NSScrollView) {
     let visible = scroll.contentSize();
     let frame = text.frame().size;
@@ -1263,7 +1263,9 @@ impl Delegate {
         if doc.path.borrow().is_none() {
             return self.save_as(doc);
         }
-        if doc.disk.get() && !self.confirm_overwrite(doc) {
+        // Comparer aussi maintenant : la surveillance peut avoir un temps de retard.
+        let moved = doc.path.borrow().as_deref().and_then(stamp).is_some_and(|now| Some(now) != doc.stamp.get());
+        if (doc.disk.get() || moved) && !self.confirm_overwrite(doc) {
             return false;
         }
         self.finish_save(doc)
