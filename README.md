@@ -51,6 +51,7 @@ sans ouvrir d'application. Le panneau d'aperçu du Finder en profite aussi.
 | 🔖 **Reprise de lecture** | Un fichier rouvert revient là où vous l'aviez laissé |
 | ✍️ **Édition** | Rendu, brut, ou les deux à la fois. La frappe dans le rendu réécrit la source |
 | ✒️ **Mise en forme** | ⌘B, ⌘I et ⌘K sur la sélection ou le mot sous le curseur, dans le rendu comme dans la source |
+| ☑️ **Cases à cocher** | Un clic dans le rendu coche ou décoche, et ⌘Z annule |
 | 🛟 **Brouillon de secours** | Après un plantage ou un arrêt forcé, Dièse propose de restaurer ce qui n'était pas enregistré |
 | 🔤 **Trois modes** | « Rendu / Scindé / Brut » dans la barre de titre, au même passage du fichier |
 | 📊 **Barre d'état** | Ligne, progression, sélection, mots, temps de lecture, taille, encodage, fins de ligne, zoom |

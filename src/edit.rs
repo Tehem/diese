@@ -258,6 +258,28 @@ pub fn source_byte(source: &str, spans: &[Span], pos: usize) -> usize {
     insertion_byte(source, spans, pos)
 }
 
+/// Coche ou décoche la case affichée à `at` (UTF-16). `None` si ce n'en est pas une.
+pub fn toggle_task(source: &str, spans: &[Span], at: usize) -> Option<String> {
+    let span = spans.iter().find(|s| s.kind == Kind::Marker && s.out <= at && at < s.out + s.out_len)?;
+    // Avant la case, il n'y a que la syntaxe de bloc : citation, puce, numéro.
+    let rest = source
+        .get(span.src..)?
+        .trim_start_matches(|c: char| c.is_ascii_digit() || "->*+.) \t".contains(c));
+    let mark = match rest.get(..3)? {
+        "[ ]" => "x",
+        "[x]" | "[X]" => " ",
+        _ => return None,
+    };
+    // `- [x](lien)` est une puce suivie d'un lien, pas une case.
+    if !rest[3..].chars().next().is_none_or(char::is_whitespace) {
+        return None;
+    }
+    let inside = source.len() - rest.len() + 1;
+    let mut out = source.to_owned();
+    out.replace_range(inside..inside + 1, mark);
+    Some(out)
+}
+
 /// Plage de la source couverte par une sélection du rendu. La fin s'arrête au
 /// bout du texte choisi, sans avaler les marques fermantes (`**`, `](…)`).
 pub fn selection_bytes(source: &str, spans: &[Span], start: usize, end: usize) -> (usize, usize) {
@@ -438,6 +460,36 @@ mod tests {
             let at = d.text.find(word).unwrap();
             let (lo, hi) = selection_bytes(&source, &d.spans, at, at + word.len());
             assert_eq!(&source[lo..hi], word);
+        }
+    }
+
+    /// Source après un clic sur la `n`-ième case affichée.
+    fn click_box(source: &str, n: usize) -> Option<String> {
+        let (_, d) = doc(source);
+        let at = d.text.encode_utf16().enumerate().filter(|&(_, u)| u == 0x2610 || u == 0x2611).nth(n)?.0;
+        toggle_task(source, &d.spans, at)
+    }
+
+    #[test]
+    fn a_click_toggles_the_matching_box() {
+        for (before, n, after) in [
+            ("- [ ] a\n- [x] b\n", 0, "- [x] a\n- [x] b\n"),
+            ("- [ ] a\n- [x] b\n", 1, "- [ ] a\n- [ ] b\n"),
+            // Liste aérée, citation, liste numérotée, imbrication, texte accentué.
+            ("- [ ] é\n\n- [ ] à\n", 1, "- [ ] é\n\n- [x] à\n"),
+            ("> 1. [X] a\n", 0, "> 1. [ ] a\n"),
+            ("- [ ] a\n    - [ ] **b**\n", 1, "- [ ] a\n    - [x] **b**\n"),
+            ("- [ ] \n", 0, "- [x] \n"),
+        ] {
+            assert_eq!(click_box(before, n).as_deref(), Some(after), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_box_can_be_toggled() {
+        let (source, d) = doc("- [x](u) puce\n- ☐ texte\n");
+        for at in 0..d.text.encode_utf16().count() {
+            assert_eq!(toggle_task(&source, &d.spans, at), None, "position {at}");
         }
     }
 
