@@ -23,7 +23,7 @@ Lecteur et éditeur Markdown natif pour macOS, en Rust avec AppKit (`objc2`). D�
 ## Organisation
 
 - `src/lib.rs` : le rendu, partagé par l'application et l'extension Coup d'œil.
-  `render`, `edit`, `format`, `highlight`, `source` et `outline` n'utilisent pas AppKit et se testent seuls ;
+  `render`, `edit`, `format`, `highlight`, `source`, `table` et `outline` n'utilisent pas AppKit et se testent seuls ;
   `style` fait le pont vers `NSAttributedString`.
 - `src/main.rs`, `app.rs`, `minimap.rs`, `toc.rs`, `scroll.rs`, `positions.rs`,
   `drafts.rs` : l'application.
