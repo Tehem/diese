@@ -7,6 +7,7 @@ pub mod outline;
 pub mod render;
 pub mod source;
 pub mod style;
+pub mod table;
 
 /// Décode les `%xx` d'un chemin ou d'une ancre.
 pub fn percent_decode(s: &str) -> String {

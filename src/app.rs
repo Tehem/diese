@@ -11,7 +11,7 @@ use crate::scroll::{self, Place};
 use crate::toc::{self, Toc};
 use diese::render::{self, Document, Span};
 use diese::format::{self, Emphasis, Formatted};
-use diese::{edit, outline, percent_decode, source, style};
+use diese::{edit, outline, percent_decode, source, style, table};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly};
@@ -1044,6 +1044,28 @@ define_class!(
             self.emphasize(Emphasis::Italic);
         }
 
+        #[unsafe(method(alignTable:))]
+        fn align_table(&self, _s: Option<&AnyObject>) {
+            let Some(doc) = self.key_doc() else { return };
+            let at = {
+                let source = doc.source.borrow();
+                if doc.focus_is_source() {
+                    edit::utf16_to_byte(&source, NSText::selectedRange(&doc.source_view).location)
+                } else {
+                    edit::source_byte(&source, &doc.spans.borrow(), NSText::selectedRange(&doc.preview).location)
+                }
+            };
+            let aligned = table::align(&doc.source.borrow(), at);
+            let Some(formatted) = aligned else {
+                NSBeep();
+                return;
+            };
+            // Déjà aligné : ne rien marquer comme modifié.
+            if formatted.source != *doc.source.borrow() {
+                self.apply_format(&doc, formatted);
+            }
+        }
+
         #[unsafe(method(editLink:))]
         fn edit_link(&self, _s: Option<&AnyObject>) {
             let Some(doc) = self.key_doc() else { return };
@@ -1208,7 +1230,8 @@ define_class!(
                 item.setState(if item.tag() == mode { NSControlStateValueOn } else { NSControlStateValueOff });
                 return doc.is_some().into();
             }
-            if [sel!(toggleBold:), sel!(toggleItalic:), sel!(editLink:)].map(Some).contains(&action) {
+            let format = [sel!(toggleBold:), sel!(toggleItalic:), sel!(editLink:), sel!(alignTable:)];
+            if format.map(Some).contains(&action) {
                 return doc.is_some().into();
             }
             if action == Some(sel!(undo:)) {
@@ -1987,6 +2010,7 @@ impl Delegate {
             sel!(toggleBold:),
             sel!(toggleItalic:),
             sel!(editLink:),
+            sel!(alignTable:),
             sel!(reload:),
             sel!(zoomIn:),
             sel!(zoomOut:),
@@ -2075,6 +2099,9 @@ impl Delegate {
         add(&m, "Gras", sel!(toggleBold:), "b");
         add(&m, "Italique", sel!(toggleItalic:), "i");
         add(&m, "Lien…", sel!(editLink:), "k");
+        separator(&m);
+        add(&m, "Aligner le tableau", sel!(alignTable:), "t")
+            .setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Option);
 
         let m = menu("Présentation");
         add(&m, "Agrandir le texte", sel!(zoomIn:), "+");
