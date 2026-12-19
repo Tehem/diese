@@ -10,6 +10,7 @@ use crate::positions;
 use crate::scroll::{self, Place};
 use crate::toc::{self, Toc};
 use diese::render::{self, Document, Span};
+use diese::format::{self, Emphasis, Formatted};
 use diese::{edit, outline, percent_decode, source, style};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -973,6 +974,31 @@ define_class!(
             };
         }
 
+        #[unsafe(method(toggleBold:))]
+        fn toggle_bold(&self, _s: Option<&AnyObject>) {
+            self.emphasize(Emphasis::Bold);
+        }
+
+        #[unsafe(method(toggleItalic:))]
+        fn toggle_italic(&self, _s: Option<&AnyObject>) {
+            self.emphasize(Emphasis::Italic);
+        }
+
+        #[unsafe(method(editLink:))]
+        fn edit_link(&self, _s: Option<&AnyObject>) {
+            let Some(doc) = self.key_doc() else { return };
+            let Some((start, end)) = self.format_range(&doc) else { return };
+            let unlinked = format::unlink(&doc.source.borrow(), start, end);
+            let formatted = match unlinked {
+                Some(formatted) => formatted,
+                None => {
+                    let Some(url) = self.ask_url() else { return };
+                    format::link(&doc.source.borrow(), start, end, &url)
+                }
+            };
+            self.apply_format(&doc, formatted);
+        }
+
         #[unsafe(method(undo:))]
         fn undo_edit(&self, _s: Option<&AnyObject>) {
             if let Some(doc) = self.key_doc()
@@ -1120,6 +1146,9 @@ define_class!(
             if action == Some(sel!(showMode:)) {
                 let mode = doc.as_ref().map(|d| d.mode.get() as NSInteger).unwrap_or(0);
                 item.setState(if item.tag() == mode { NSControlStateValueOn } else { NSControlStateValueOff });
+                return doc.is_some().into();
+            }
+            if [sel!(toggleBold:), sel!(toggleItalic:), sel!(editLink:)].map(Some).contains(&action) {
                 return doc.is_some().into();
             }
             if action == Some(sel!(undo:)) {
@@ -1329,6 +1358,85 @@ impl Delegate {
             doc.present(self.ivars().scale.get(), Caret::Source(applied.caret, applied.caret));
             doc.touch();
         }
+    }
+
+    /// Sélection à mettre en forme, en octets de la source. Dans le code, les
+    /// marques s'écriraient telles quelles : rien à faire.
+    fn format_range(&self, doc: &Doc) -> Option<(usize, usize)> {
+        let source = doc.source.borrow();
+        let (start, end) = if doc.focus_is_source() {
+            let sel = NSText::selectedRange(&doc.source_view);
+            (edit::utf16_to_byte(&source, sel.location), edit::utf16_to_byte(&source, sel.location + sel.length))
+        } else {
+            let sel = NSText::selectedRange(&doc.preview);
+            edit::selection_bytes(&source, &doc.spans.borrow(), sel.location, sel.location + sel.length)
+        };
+        let in_code = doc.spans.borrow().iter().any(|s| s.code && s.direct && s.src <= start && start <= s.src + s.src_len);
+        if in_code {
+            NSBeep();
+            return None;
+        }
+        Some((start, end))
+    }
+
+    fn emphasize(&self, style: Emphasis) {
+        let Some(doc) = self.key_doc() else { return };
+        let Some((start, end)) = self.format_range(&doc) else { return };
+        let formatted = format::toggle(&doc.source.borrow(), start, end, style);
+        // Une paire vide ne se voit pas dans le rendu (`****` y devient un filet).
+        if start == end && formatted.start == formatted.end && !doc.focus_is_source() {
+            NSBeep();
+            return;
+        }
+        self.apply_format(&doc, formatted);
+    }
+
+    /// Écrit la mise en forme comme une édition, et garde le passage sélectionné.
+    fn apply_format(&self, doc: &Doc, formatted: Formatted) {
+        let Formatted { source, start, end } = formatted;
+        if !self.commit_source(doc, &source) {
+            return;
+        }
+        let range = {
+            let lo = edit::byte_to_utf16(&source, start);
+            NSRange::new(lo, edit::byte_to_utf16(&source, end) - lo)
+        };
+        *doc.source.borrow_mut() = source;
+        doc.present(self.ivars().scale.get(), Caret::Source(start, end));
+        let was = doc.updating.replace(true);
+        doc.source_view.setSelectedRange(range);
+        doc.updating.set(was);
+        doc.cursor.set(true);
+        doc.touch();
+        doc.refresh();
+    }
+
+    /// Demande l'adresse d'un lien, préremplie avec celle du presse-papiers.
+    fn ask_url(&self) -> Option<String> {
+        let mtm = self.mtm();
+        let copied = NSPasteboard::generalPasteboard()
+            .stringForType(unsafe { NSPasteboardTypeString })
+            .map(|s| s.to_string().trim().to_owned())
+            .filter(|s| {
+                ["http://", "https://", "mailto:"].iter().any(|p| s.starts_with(p)) && !s.contains('\n')
+            });
+        let field = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(260.0, 24.0)),
+        );
+        field.setStringValue(&NSString::from_str(copied.as_deref().unwrap_or("")));
+        field.setPlaceholderString(Some(ns_string!("https://… ou fichier.md")));
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(ns_string!("Adresse du lien"));
+        alert.setAccessoryView(Some(&field));
+        alert.addButtonWithTitle(ns_string!("Ajouter"));
+        let cancel = alert.addButtonWithTitle(ns_string!("Annuler"));
+        cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        alert.window().setInitialFirstResponder(Some(&field));
+        if alert.runModal() != NSAlertFirstButtonReturn {
+            return None;
+        }
+        Some(field.stringValue().to_string().trim().to_owned()).filter(|s| !s.is_empty())
     }
 
     fn apply_mode(&self, doc: &Doc, mode: Mode) {
@@ -1816,6 +1924,9 @@ impl Delegate {
             sel!(clearRecent:),
             sel!(undo:),
             sel!(redo:),
+            sel!(toggleBold:),
+            sel!(toggleItalic:),
+            sel!(editLink:),
             sel!(reload:),
             sel!(zoomIn:),
             sel!(zoomOut:),
@@ -1899,6 +2010,11 @@ impl Delegate {
         find(&m, "Rechercher le suivant", "g", NSTextFinderAction::NextMatch);
         find(&m, "Rechercher le précédent", "G", NSTextFinderAction::PreviousMatch);
         find(&m, "Rechercher la sélection", "e", NSTextFinderAction::SetSearchString);
+
+        let m = menu("Format");
+        add(&m, "Gras", sel!(toggleBold:), "b");
+        add(&m, "Italique", sel!(toggleItalic:), "i");
+        add(&m, "Lien…", sel!(editLink:), "k");
 
         let m = menu("Présentation");
         add(&m, "Agrandir le texte", sel!(zoomIn:), "+");
