@@ -1,10 +1,11 @@
 # Dièse — consignes du projet
 
-Lecteur Markdown natif pour macOS, en Rust avec AppKit (`objc2`). Dépôt public.
+Lecteur et éditeur Markdown natif pour macOS, en Rust avec AppKit (`objc2`). Dépôt public.
 
 ## Ce que Dièse doit rester
 
-- **Un lecteur**, pas un éditeur.
+- **L'édition passe par la source Markdown.** Le rendu et le mode scindé sont des projections
+  éditables de cette source. Coup d'œil reste en lecture seule.
 - **Rapide et léger** : pas de webview, pas de framework d'interface, pas d'exécution asynchrone.
 - **Peu de dépendances** : `objc2` et ses liaisons, `pulldown-cmark`. Toute nouvelle dépendance
   se justifie et se discute avant d'être ajoutée (la coloration syntaxique est maison pour cela).
@@ -22,7 +23,7 @@ Lecteur Markdown natif pour macOS, en Rust avec AppKit (`objc2`). Dépôt public
 ## Organisation
 
 - `src/lib.rs` : le rendu, partagé par l'application et l'extension Coup d'œil.
-  `render`, `highlight`, `source` et `outline` n'utilisent pas AppKit et se testent seuls ;
+  `render`, `edit`, `highlight`, `source` et `outline` n'utilisent pas AppKit et se testent seuls ;
   `style` fait le pont vers `NSAttributedString`.
 - `src/main.rs`, `app.rs`, `minimap.rs`, `toc.rs`, `scroll.rs`, `positions.rs` : l'application.
 - `src/bin/quicklook.rs` : l'extension Coup d'œil.
@@ -74,6 +75,11 @@ Dans la **même PR** que le changement :
 - Depuis macOS 14, une vue ne rogne plus son dessin : remplir `bounds` et `setClipsToBounds(true)`.
 - Juste après un chargement, la hauteur du texte est inconnue : défiler avec `scroll::reveal`.
 - Pour la zone visible, utiliser `characterIndexForInsertionAtPoint`.
+- **Annulation** : la vue source (`allowsUndo`) porte la pile, même quand le rendu a le focus.
+  `shouldChange` du rendu renvoie faux : la frappe est traduite (`edit::apply`) puis appliquée
+  à la source avec `shouldChange` / `replaceCharactersInRange` / `didChangeText`, et le rendu
+  est recalculé. Les plages affichées sont en UTF-16, les plages source en octets.
+  Les substitutions automatiques restent désactivées, elles réécriraient le Markdown.
 
 ## Git
 

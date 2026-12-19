@@ -13,7 +13,7 @@ const PITCH: f64 = 3.0;
 const MARGIN: f64 = 5.0;
 
 pub struct Ivars {
-    text: Retained<NSTextView>,
+    text: RefCell<Retained<NSTextView>>,
     rows: RefCell<Vec<Row>>,
     /// Plage de caractères visible dans le document.
     visible: Cell<(usize, usize)>,
@@ -98,7 +98,7 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            self.ivars().text.scrollWheel(event);
+            self.target().scrollWheel(event);
         }
     }
 );
@@ -106,7 +106,7 @@ define_class!(
 impl Minimap {
     pub fn new(mtm: MainThreadMarker, frame: NSRect, text: Retained<NSTextView>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
-            text,
+            text: RefCell::new(text),
             rows: RefCell::default(),
             visible: Cell::new((0, 0)),
         });
@@ -114,6 +114,11 @@ impl Minimap {
         // Sans cela, depuis macOS 14, le dessin peut déborder sur le texte.
         view.setClipsToBounds(true);
         view
+    }
+
+    /// La minimap suit le rendu, ou la source en mode brut.
+    pub fn set_text(&self, text: Retained<NSTextView>) {
+        *self.ivars().text.borrow_mut() = text;
     }
 
     pub fn set_rows(&self, rows: Vec<Row>) {
@@ -155,7 +160,11 @@ impl Minimap {
             rows.get(row.min(rows.len().saturating_sub(1))).map(|r| r.start)
         };
         if let Some(pos) = target {
-            scroll::reveal(&self.ivars().text, pos, Place::Middle);
+            scroll::reveal(&self.target(), pos, Place::Middle);
         }
+    }
+
+    fn target(&self) -> Retained<NSTextView> {
+        self.ivars().text.borrow().clone()
     }
 }

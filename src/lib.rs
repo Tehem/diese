@@ -1,5 +1,6 @@
 //! Cœur de Dièse, partagé par l'application et l'extension Coup d'œil.
 
+pub mod edit;
 pub mod highlight;
 pub mod outline;
 pub mod render;
