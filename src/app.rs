@@ -897,6 +897,27 @@ define_class!(
             doc.refresh();
         }
 
+        /// Entrée dans la source poursuit la liste. ⌥Entrée reste un saut de ligne nu.
+        #[unsafe(method(textView:doCommandBySelector:))]
+        fn do_command(&self, view: &NSTextView, command: Sel) -> bool {
+            if command != sel!(insertNewline:) {
+                return false.into();
+            }
+            let Some(doc) = self.doc_for_view(view) else { return false.into() };
+            let selection = NSText::selectedRange(view);
+            if !same(&doc.source_view, view) || selection.length > 0 {
+                return false.into();
+            }
+            let applied = {
+                let source = doc.source.borrow();
+                edit::source_return(&source, edit::utf16_to_byte(&source, selection.location))
+            };
+            let Some(applied) = applied else { return false.into() };
+            let caret = applied.caret;
+            self.apply_format(&doc, Formatted { source: applied.source, start: caret, end: caret });
+            true
+        }
+
         /// Le rendu n'est pas le document : la frappe est réécrite dans la source.
         #[unsafe(method(textView:shouldChangeTextInRange:replacementString:))]
         fn should_change(

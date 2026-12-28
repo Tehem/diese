@@ -377,6 +377,43 @@ fn utf16_slice(s: &str, start: usize, end: usize) -> String {
     String::from_utf16_lossy(&s.encode_utf16().skip(start).take(end - start).collect::<Vec<_>>())
 }
 
+/// Entrée dans la vue source : poursuit la liste, ou en sort sur un élément vide.
+/// `None` quand un simple saut de ligne convient.
+pub fn source_return(source: &str, at: usize) -> Option<Applied> {
+    let line_start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = source[at..].find('\n').map_or(source.len(), |i| at + i);
+    let line = &source[line_start..line_end];
+    // Une liste citée se poursuit dans sa citation.
+    let quote = line.len() - line.trim_start_matches(['>', ' ']).len();
+    let quote = if line[..quote].contains('>') { quote } else { 0 };
+    let rest = &line[quote..];
+    let marker = marker_len(rest)?;
+    // Devant la puce, Entrée ne fait que pousser la ligne.
+    if at < line_start + quote + marker || is_rule(rest) || in_code_block(source, at) {
+        return None;
+    }
+    if rest[marker..].trim().is_empty() {
+        return Some(splice(source, line_start + quote, line_end, ""));
+    }
+    let next = continuation(rest, at - line_start - quote)?;
+    Some(splice(source, at, at, &format!("\n{}{next}", &line[..quote])))
+}
+
+/// `- - -` et `* * *` sont des filets, pas des puces.
+fn is_rule(line: &str) -> bool {
+    let marks: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+    marks.len() >= 3 && matches!(marks[0], '-' | '*') && marks.iter().all(|&c| c == marks[0])
+}
+
+fn in_code_block(source: &str, at: usize) -> bool {
+    use pulldown_cmark::{Event, Parser, Tag};
+    Parser::new(source).into_offset_iter().any(|(event, range)| {
+        matches!(event, Event::Start(Tag::CodeBlock(_)))
+            && range.start < at
+            && at <= range.start + source[range].trim_end().len()
+    })
+}
+
 fn empty_item(source: &str, at: usize) -> Option<(usize, usize)> {
     let line_start = source[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_end = source[at..].find('\n').map(|i| at + i).unwrap_or(source.len());
@@ -556,6 +593,39 @@ mod tests {
         let at = d.text.encode_utf16().count().saturating_sub(1);
         let applied = apply(empty, &d.text, &d.spans, at, at, "\n");
         assert!(!applied.source.contains("- "), "{:?}", applied.source);
+    }
+
+    /// `‸` marque le curseur.
+    fn enter(marked: &str) -> Option<String> {
+        let at = marked.find('‸').unwrap();
+        let applied = source_return(&marked.replace('‸', ""), at)?;
+        let mut out = applied.source;
+        out.insert(applied.caret, '‸');
+        Some(out)
+    }
+
+    #[test]
+    fn return_in_the_source_continues_lists() {
+        let cases = [
+            ("- un‸", "- un\n- ‸"),
+            ("* un‸deux\n", "* un\n* ‸deux\n"),
+            ("  9. neuf‸", "  9. neuf\n  10. ‸"),
+            ("- [x] fait‸", "- [x] fait\n- [ ] ‸"),
+            ("> - cité‸", "> - cité\n> - ‸"),
+            ("- un\n- ‸\nfin", "- un\n‸\nfin"),
+            ("- [ ] ‸", "‸"),
+            ("> 1. ‸", "> ‸"),
+        ];
+        for (before, after) in cases {
+            assert_eq!(enter(before).as_deref(), Some(after), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn return_elsewhere_stays_a_plain_newline() {
+        for text in ["texte‸", "‸- un", "-‸ un", "* * *‸", "```\n- a‸\n```\n", "-5 degrés‸"] {
+            assert_eq!(enter(text), None, "{text:?}");
+        }
     }
 
     #[test]
