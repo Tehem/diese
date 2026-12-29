@@ -53,6 +53,7 @@ sans ouvrir d'application. Le panneau d'aperçu du Finder en profite aussi.
 | ✒️ **Mise en forme** | ⌘B, ⌘I et ⌘K sur la sélection ou le mot sous le curseur, dans le rendu comme dans la source |
 | 🧮 **Tableaux alignés** | ⌥⌘T réaligne les `\|` du tableau sous le curseur, en gardant les alignements de colonnes |
 | 📋 **Copier en HTML** | ⌥⌘C copie le document, ou les blocs touchés par la sélection, pour un mail, un wiki ou un CMS |
+| ↩️ **Suite des listes** | Entrée poursuit puces, numéros et cases, et sort de la liste sur un élément vide. ⌥Entrée saute simplement une ligne dans la source |
 | ☑️ **Cases à cocher** | Un clic dans le rendu coche ou décoche, et ⌘Z annule |
 | 🛟 **Brouillon de secours** | Après un plantage ou un arrêt forcé, Dièse propose de restaurer ce qui n'était pas enregistré |
 | 🔤 **Trois modes** | « Rendu / Scindé / Brut » dans la barre de titre, au même passage du fichier |
